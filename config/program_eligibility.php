@@ -44,6 +44,7 @@ function programEligibilitySql(string $programAlias = 'p', string $userAlias = '
                 )
             )
         )
+        AND COALESCE(LOWER(TRIM($programAlias.mobility_direction)), 'outbound') = 'outbound'
     )";
 }
 
