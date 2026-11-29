@@ -45,6 +45,34 @@ if (!function_exists('h')) {
     }
 }
 
+/* Complete address for the table.
+   If the saved address already is a full address (contains the province and country), show it as is.
+   Otherwise build it from the parts: street, city, province, region, postal code, country. */
+function buildFullAddress(array $r): string {
+    $street   = trim((string)($r['street_address'] ?? ''));
+    $city     = trim((string)($r['city'] ?? ''));
+    $province = trim((string)($r['province'] ?? ''));
+    $region   = trim((string)($r['region'] ?? ''));
+    $postal   = trim((string)($r['postal_code'] ?? ''));
+    $country  = trim((string)($r['country_name'] ?? ''));
+
+    if ($street !== '' && $country !== '' && stripos($street, $country) !== false
+        && ($province === '' || stripos($street, $province) !== false)) {
+        return $street;
+    }
+
+    $seen = [];
+    $out = [];
+    foreach ([$street, $city, $province, $region, $postal, $country] as $part) {
+        if ($part === '') continue;
+        $k = mb_strtolower($part);
+        if (isset($seen[$k])) continue;
+        $seen[$k] = true;
+        $out[] = $part;
+    }
+    return implode(', ', $out);
+}
+
 /* ===================================================
    AJAX ENDPOINTS
    =================================================== */
@@ -249,6 +277,8 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
     .table-card tbody tr { border-bottom: 1px solid var(--color-border); transition: background 0.2s; }
     .table-card tbody tr:hover { background: #f8fafc; }
     .table-card tbody td { padding: 16px 20px; color: var(--color-text-secondary); vertical-align: middle; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* Full address wraps onto several lines so nothing is cut off */
+    .table-card tbody td.address-cell { white-space: normal; min-width: 260px; max-width: 360px; line-height: 1.45; overflow: visible; text-overflow: clip; word-break: break-word; }
 
     .country-cell { display: flex; align-items: center; gap: 12px; }
     .country-icon { width: 38px; height: 38px; border-radius: var(--radius-md); background: #e0f2fe; color: #0284c7; display: flex; align-items: center; justify-content: center; font-size: 1rem; flex-shrink: 0; }
@@ -335,7 +365,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
           <th>Region</th>
           <th>Province</th>
           <th>City</th>
-          <th>Street Address</th>
+          <th>Full Address</th>
           <th>Status</th>
           <th>Action</th>
         </tr>
@@ -347,8 +377,9 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
               $status   = $row['status'] ?? 'active';
               $isActive = (strtolower($status) === 'active');
               $displayStatus = $isActive ? 'Active' : 'Inactive';
+              $fullAddress = buildFullAddress($row);
             ?>
-        <tr data-id="<?= (int)$row['id'] ?>" data-search="<?= htmlspecialchars(strtolower($row['country_name'].' '.$row['region'].' '.$row['province'].' '.$row['city'].' '.$row['street_address'])) ?>">
+        <tr data-id="<?= (int)$row['id'] ?>" data-search="<?= htmlspecialchars(strtolower($row['country_name'].' '.$row['region'].' '.$row['province'].' '.$row['city'].' '.$fullAddress)) ?>">
             <td>
                 <div class="country-cell">
                     <div class="country-icon"><i class="fa fa-flag"></i></div>
@@ -358,7 +389,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
             <td><?= htmlspecialchars($row['region']) ?></td>
             <td><?= htmlspecialchars($row['province']) ?></td>
             <td><?= htmlspecialchars($row['city']) ?></td>
-            <td title="<?= htmlspecialchars($row['street_address']) ?>"><?= htmlspecialchars($row['street_address']) ?></td>
+            <td class="address-cell" title="<?= htmlspecialchars($fullAddress) ?>"><?= htmlspecialchars($fullAddress) ?></td>
             <td>
                 <button type="button" class="status-badge status-toggle <?= $isActive ? 'status-active' : 'status-inactive' ?>" data-id="<?= (int)$row['id'] ?>" data-status="<?= htmlspecialchars($displayStatus) ?>">
                     <?= htmlspecialchars($displayStatus) ?>
