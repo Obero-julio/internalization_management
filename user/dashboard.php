@@ -70,18 +70,21 @@ if (in_array($page, ['documents', 'forms_requirements'], true) && $downloadType 
     $disposition = 'inline';
 
     if ($downloadType === 'user_doc') {
-        $stmt = $pdo->prepare('SELECT file_path FROM user_documents WHERE user_id = ? AND requirement_id = ? LIMIT 1');
-        $stmt->execute([$userId, $itemId]);
+        $appId = (int)($_GET['application'] ?? 0);
+        $stmt = $pdo->prepare('SELECT file_path FROM user_documents WHERE user_id = ? AND requirement_id = ? AND (? = 0 OR application_id = ? OR application_id IS NULL) ORDER BY (application_id IS NULL) ASC, uploaded_at DESC LIMIT 1');
+        $stmt->execute([$userId, $itemId, $appId, $appId]);
         $storedPath = $stmt->fetchColumn();
     } elseif ($downloadType === 'template') {
         $stmt = $pdo->prepare("
             SELECT pr.requirement_file
             FROM program_requirements pr
             INNER JOIN applications a ON a.program_id = pr.program_id
-            WHERE pr.id = ? AND a.applicant_id = ? AND a.status = 'approved'
+            WHERE pr.id = ? AND a.applicant_id = ? AND LOWER(TRIM(a.status)) IN ('approved', 'traveling', 'completed')
+              AND (? = 0 OR a.id = ?)
             LIMIT 1
         ");
-        $stmt->execute([$itemId, $userId]);
+        $appId = (int)($_GET['application'] ?? 0);
+        $stmt->execute([$itemId, $userId, $appId, $appId]);
         $storedPath = $stmt->fetchColumn();
         $disposition = 'attachment';
     } elseif ($downloadType === 'managed_form') {
@@ -136,9 +139,9 @@ $pageStyles = [
     'available_programs' => ['available_programs.css'],
     'program_detail' => ['apply.css'],
     'apply' => ['apply.css'],
-    'my_applications' => ['my_applications.css'],
-    'application_status' => ['my_applications.css'],
-    'my_application_detail' => ['my_applications.css'],
+    'my_applications' => ['my_applications.css', 'approval_stepper.css'],
+    'application_status' => ['my_applications.css', 'approval_stepper.css'],
+    'my_application_detail' => ['my_applications.css', 'approval_stepper.css'],
     'profile' => ['profile.css'],
     'settings' => ['apply.css'],
 ];

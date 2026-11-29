@@ -409,7 +409,10 @@ function docStatusClass(string $status): string {
                         }
                         $statusRaw   = (string)($a['status'] ?? 'unknown');
                         $statusLabel = ucwords(str_replace('_', ' ', $statusRaw));
-                        $isPending   = in_array(strtolower(str_replace(' ', '_', $statusRaw)), ['submitted', 'under_review', 'pending'], true);
+                        $statusKey   = strtolower(str_replace(' ', '_', $statusRaw));
+                        $isPending   = in_array($statusKey, ['submitted', 'under_review', 'pending'], true);
+                        /* Document stage exists only for approved applications */
+                        $docsOpen    = in_array($statusKey, ['approved', 'traveling', 'completed'], true);
                     ?>
                 <tr>
                     <td>
@@ -430,7 +433,11 @@ function docStatusClass(string $status): string {
                     </td>
                     <td>
                         <?php $ds = (string)($a['documents_status'] ?? ''); ?>
-                        <?php if ($ds !== ''): ?>
+                        <?php if (!$docsOpen): ?>
+                            <span style="color:#94a3b8;" title="Document submission opens after approval">
+                                <?= $isPending ? 'Locked until approved' : '—' ?>
+                            </span>
+                        <?php elseif ($ds !== ''): ?>
                             <span class="status-badge <?= h(docStatusClass($ds)) ?>"><?= h(ucwords(str_replace('_', ' ', $ds))) ?></span>
                         <?php else: ?>
                             <span style="color:#94a3b8;">—</span>
@@ -445,9 +452,11 @@ function docStatusClass(string $status): string {
                             </button>
 
                             <!-- S17/S22: Document review entry point (requirements checklist) -->
+                            <?php if ($docsOpen): ?>
                             <a class="review-link" href="?page=documents&application_id=<?= (int)$a['id'] ?>">
                                 <i class="fa-solid fa-clipboard-check"></i> Review
                             </a>
+                            <?php endif; ?>
 
                             <?php if ($isPending && (isApprover() || isSuperAdmin())): ?>
                                 <button class="action-btn edit-btn" title="Approve" onclick="confirmAction('approve', <?= (int)$a['id'] ?>)">
@@ -642,8 +651,8 @@ function docStatusClass(string $status): string {
     var pendingId = null;
 
     var actionConfig = {
-        approve: { title: 'Approve Application', message: 'Are you sure you want to approve this application?', icon: '<i class="fa fa-check-circle" style="color:#16a34a;font-size:2.2rem;"></i>', btnLabel: 'Yes, Approve', btnClass: 'btn-submit' },
-        reject:  { title: 'Reject Application',  message: 'Are you sure you want to reject this application?',  icon: '<i class="fa fa-times-circle" style="color:#dc2626;font-size:2.2rem;"></i>', btnLabel: 'Yes, Reject',  btnClass: 'btn-submit' },
+        approve: { title: 'Approve Application', message: 'Approve this application? The applicant is notified right away and their document checklist opens.', icon: '<i class="fa fa-check-circle" style="color:#16a34a;font-size:2.2rem;"></i>', btnLabel: 'Yes, Approve', btnClass: 'btn-submit' },
+        reject:  { title: 'Reject Application',  message: 'Reject this application? The applicant is notified and document submission stays closed.',  icon: '<i class="fa fa-times-circle" style="color:#dc2626;font-size:2.2rem;"></i>', btnLabel: 'Yes, Reject',  btnClass: 'btn-submit' },
         delete:  { title: 'Delete Application',  message: 'This action cannot be undone.',                     icon: '<i class="fa fa-trash" style="color:#d97706;font-size:2.2rem;"></i>',        btnLabel: 'Yes, Delete',  btnClass: 'btn-submit' }
     };
 

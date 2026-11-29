@@ -6,6 +6,7 @@ if (!isset($pdo, $userId) || !($pdo instanceof PDO)) {
 
 /* Safely get the page variable to prevent undefined errors */
 $currentPage = $page ?? 'my_applications';
+require_once __DIR__ . '/../config/application_workflow.php';
 
 /* Schema-safe query */
 $stmt = $pdo->prepare("
@@ -14,6 +15,13 @@ $stmt = $pdo->prepare("
         a.program_id,
         a.status,
         a.created_at,
+        (SELECT COUNT(*) FROM program_requirements pr
+          WHERE pr.program_id = a.program_id AND pr.is_required = 1) AS req_total,
+        (SELECT COUNT(DISTINCT ud.requirement_id) FROM user_documents ud
+          INNER JOIN program_requirements pr2 ON pr2.id = ud.requirement_id
+          WHERE ud.user_id = a.applicant_id AND pr2.program_id = a.program_id AND pr2.is_required = 1
+            AND (ud.application_id = a.id OR ud.application_id IS NULL)
+            AND COALESCE(ud.status, 'pending') <> 'rejected') AS req_done,
         p.program_name,
         p.start_date,
         p.end_date,
@@ -49,6 +57,7 @@ $applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
         border-radius: var(--radius);
         padding: 24px 32px;
         display: flex;
+        flex-wrap: wrap;
         justify-content: space-between;
         align-items: center;
         transition: var(--transition);
@@ -167,6 +176,9 @@ $applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
         text-decoration: none;
     }
 
+    .app-card .wf-stepper { flex: 1 1 100%; margin: 20px 0 0; padding-top: 20px; border-top: 1px solid var(--border-light); }
+    .app-next { flex: 1 1 100%; margin-top: 4px; font-size: .85rem; color: var(--text-muted); }
+
     .btn-view:hover {
         background: var(--psu-navy);
         color: var(--white);
@@ -252,6 +264,16 @@ $applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
         </div>
     </div>
 
+    <?php
+    $listFlash = $_SESSION['apply_flash'] ?? null;
+    unset($_SESSION['apply_flash']);
+    if ($listFlash): ?>
+        <div class="wf-panel wf-<?= ($listFlash['type'] ?? '') === 'success' ? 'success' : 'danger' ?>" role="status">
+            <i class="fa-solid <?= ($listFlash['type'] ?? '') === 'success' ? 'fa-circle-check' : 'fa-triangle-exclamation' ?>" aria-hidden="true"></i>
+            <div><p><?= h($listFlash['msg'] ?? '') ?></p></div>
+        </div>
+    <?php endif; ?>
+
     <?php if (!$applications): ?>
         <div class="empty-state">
             <div class="empty-icon">
@@ -306,7 +328,15 @@ $applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <a class="btn-view" href="?page=my_application_detail&id=<?= (int)$application['id'] ?>">
                             View Details <i class="fa-solid fa-chevron-right" style="font-size: 0.75rem;"></i>
                         </a>
+                        <?php if (wfDocumentsUnlocked($status)): ?>
+                            <a class="wf-btn wf-btn-gold" href="?page=documents&application=<?= (int)$application['id'] ?>">
+                                <i class="fa-solid fa-file-arrow-up"></i> Upload documents
+                            </a>
+                        <?php endif; ?>
                     </div>
+
+                    <?= wfRenderStepper($status, ['done' => (int)$application['req_done'], 'total' => (int)$application['req_total']]) ?>
+                    <p class="app-next"><?= h(wfBanner($status)[2]) ?>.</p>
                 </div>
             <?php endforeach; ?>
         </div>

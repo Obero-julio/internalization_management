@@ -58,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_application'])
                 INSERT INTO applications (applicant_id, program_id, mobility_type, status, created_at, updated_at)
                 VALUES (?, ?, ?, 'submitted', NOW(), NOW())
             ");
-            $mobilityType = strtolower((string)$program['mobility_direction']) === 'inbound' ? 'Inbound' : 'Outbound';
+            $mobilityType = 'Outbound'; // Inbound participants are entered by admins (admin/inbound_students.php), never via this form.
             $ins->execute([$userId, $programId, $mobilityType]);
 
             $message = 'Application submitted successfully! You will be notified once it is reviewed.';

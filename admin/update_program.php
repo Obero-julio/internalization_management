@@ -58,7 +58,7 @@ if (
     $programName === '' ||
     $programType === '' ||
     ($eligibleDepartment !== 'All Departments' && !array_key_exists($eligibleDepartment, $departmentOptions)) ||
-    !in_array($eligibleAccountType, ['Student', 'Faculty'], true) ||
+    !in_array($eligibleAccountType, ['Student', 'Faculty', 'Non-teaching'], true) ||
     $status === '' ||
     $countryId <= 0 ||
     $partnerId <= 0 ||

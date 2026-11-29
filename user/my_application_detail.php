@@ -78,6 +78,19 @@ try {
     $reqStmt->execute([$app['program_id']]);
     $requirements = $reqStmt->fetchAll(PDO::FETCH_ASSOC);
 
+    /* Required-document progress for the workflow stepper (this application only) */
+    $progStmt = $pdo->prepare("
+        SELECT COUNT(DISTINCT pr.id) AS total,
+               COUNT(DISTINCT CASE WHEN ud.id IS NOT NULL AND COALESCE(ud.status, 'pending') <> 'rejected' THEN pr.id END) AS done
+        FROM program_requirements pr
+        LEFT JOIN user_documents ud
+               ON ud.requirement_id = pr.id AND ud.user_id = ?
+              AND (ud.application_id = ? OR ud.application_id IS NULL)
+        WHERE pr.program_id = ? AND pr.is_required = 1
+    ");
+    $progStmt->execute([$userId, $appId, $app['program_id']]);
+    $docProgress = $progStmt->fetch(PDO::FETCH_ASSOC) ?: ['total' => 0, 'done' => 0];
+
 } catch (PDOException $e) {
 
     error_log('Application detail error: ' . $e->getMessage());
@@ -93,6 +106,7 @@ try {
    APPLICATION STATUS
 ===================================================== */
 
+require_once __DIR__ . '/../config/application_workflow.php';
 $status = strtolower((string) $app['status']);
 
 $badgeClass = match ($status) {
@@ -415,6 +429,24 @@ $badgeClass = match ($status) {
     </div>
 
 
+    <!-- WORKFLOW PROGRESS -->
+    <?= wfRenderStepper($status, ['done' => (int)$docProgress['done'], 'total' => (int)$docProgress['total']]) ?>
+    <?php [$bTone, $bIcon, $bHead, $bBody] = wfBanner($status); ?>
+    <div class="wf-panel wf-<?= h($bTone) ?>" role="status">
+        <i class="fa-solid <?= h($bIcon) ?>" aria-hidden="true"></i>
+        <div>
+            <h4><?= h($bHead) ?></h4>
+            <p><?= h($bBody) ?></p>
+            <?php if (wfDocumentsUnlocked($status)): ?>
+                <div class="wf-actions">
+                    <a class="wf-btn wf-btn-gold" href="?page=documents&application=<?= (int)$app['id'] ?>">
+                        <i class="fa-solid fa-file-arrow-up"></i> Go to document checklist
+                    </a>
+                </div>
+            <?php endif; ?>
+        </div>
+    </div>
+
     <!-- APPLICATION INFORMATION -->
 
     <div class="detail-grid">
@@ -531,7 +563,14 @@ $badgeClass = match ($status) {
             </h3>
 
             <p>
-                Review the documents and requirements assigned to this program.
+                <?php if (wfDocumentsUnlocked($status)): ?>
+                    Your application is approved. Upload each document from the
+                    <a href="?page=documents&application=<?= (int)$app['id'] ?>">document checklist</a>.
+                <?php elseif ($status === 'rejected'): ?>
+                    These are the program's requirements. Uploads are not available because this application was not approved.
+                <?php else: ?>
+                    For your information only. Uploading opens after the administrator approves your application.
+                <?php endif; ?>
             </p>
 
         </div>
