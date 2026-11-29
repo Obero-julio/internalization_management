@@ -29,6 +29,7 @@ $reg_department   = '';
 $reg_program      = '';
 $reg_year_level   = '';
 $reg_faculty_rank = ''; 
+$reg_position     = '';
 $reg_institution  = 'Pangasinan State University';
 $reg_term         = '';
 
@@ -55,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $reg_account_type = is_string($accountTypeInput) ? trim($accountTypeInput) : '';
     $reg_department  = trim($_POST['department'] ?? '');
 
-    if (!in_array($reg_account_type, ['Student', 'Faculty'], true)) {
+    if (!in_array($reg_account_type, ['Student', 'Faculty', 'Non-teaching'], true)) {
         $reg_errors[] = 'Please select a valid account type.';
         $reg_account_type = 'Student';
         $reg_step = 3;
@@ -65,9 +66,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $reg_program = trim($_POST['program'] ?? '');
         $reg_year_level = trim($_POST['year_level'] ?? '');
         $reg_faculty_rank = null;
-    } else {
+    } elseif ($reg_account_type === 'Faculty') {
         $reg_faculty_rank = trim($_POST['faculty_rank'] ?? '');
-        $reg_program = null; 
+        $reg_position = '';
+        $reg_program = null;
+        $reg_year_level = null;
+    } else { // Non-teaching
+        $reg_faculty_rank = null;
+        $reg_position = trim($_POST['position'] ?? '');
+        $reg_program = null;
         $reg_year_level = null;
     }
     
@@ -125,9 +132,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $reg_errors[] = 'Please complete all student academic details.';
             if ($reg_step <= 3) $reg_step = 3;
         }
-    } else {
+    } elseif ($reg_account_type === 'Faculty') {
         if ($reg_faculty_rank === '') {
             $reg_errors[] = 'Please select your faculty rank.';
+            if ($reg_step <= 3) $reg_step = 3;
+        }
+    } else { // Non-teaching
+        if ($reg_position === '') {
+            $reg_errors[] = 'Please enter your position or designation.';
             if ($reg_step <= 3) $reg_step = 3;
         }
     }
@@ -157,11 +169,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt = $pdo->prepare("
                     INSERT INTO users (
                         first_name, middle_name, last_name, suffix, email, department,
-                        program, year_level, faculty_rank,
+                        program, year_level, faculty_rank, position,
                         password_hash, sex, birthdate, student_id_number, user_role, account_type, status
                     ) VALUES (
                         :first_name, :middle_name, :last_name, :suffix, :email, :department,
-                        :program, :year_level, :faculty_rank,
+                        :program, :year_level, :faculty_rank, :position,
                         :password_hash, :sex, :birthdate, :id_number, :user_role, :account_type, :status
                     )
                 ");
@@ -176,6 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':program'            => $reg_program,
                     ':year_level'         => $reg_year_level,
                     ':faculty_rank'       => $reg_faculty_rank,
+                    ':position'           => $reg_position !== '' ? $reg_position : null,
                     ':password_hash'      => password_hash($password, PASSWORD_DEFAULT),
                     ':sex'                => $reg_sex,
                     ':birthdate'          => $dobForDb,
@@ -1026,10 +1039,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             </div>
                         </div>
                         <div class="form-group">
-                            <label class="form-label">Student ID <span class="opt">(Optional)</span></label>
+                            <label class="form-label">Student / Employee ID <span class="opt">(Optional)</span></label>
                             <div class="input-wrap">
                                 <svg class="lead-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M15 9h3M15 13h3M6 17c.5-2 2-3 3-3s2.5 1 3 3"/></svg>
-                                <input class="form-input" type="text" name="id_number" placeholder="Enter your student ID" value="<?= e($reg_id_number) ?>">
+                                <input class="form-input" type="text" name="id_number" placeholder="Enter your student or employee ID" value="<?= e($reg_id_number) ?>">
                             </div>
                         </div>
                     </div>
@@ -1084,6 +1097,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         <div class="radio-group">
                             <label class="radio-pill"><input type="radio" name="account_type" value="Student" <?= $reg_account_type === 'Student' ? 'checked' : '' ?> onclick="toggleAccountType('Student')" required><span>Student</span></label>
                             <label class="radio-pill"><input type="radio" name="account_type" value="Faculty" <?= $reg_account_type === 'Faculty' ? 'checked' : '' ?> onclick="toggleAccountType('Faculty')"><span>Faculty</span></label>
+                            <label class="radio-pill"><input type="radio" name="account_type" value="Non-teaching" <?= $reg_account_type === 'Non-teaching' ? 'checked' : '' ?> onclick="toggleAccountType('Non-teaching')"><span>Non-teaching</span></label>
                         </div>
                     </div>
 
@@ -1148,6 +1162,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     <option value="Associate Professor" <?= $reg_faculty_rank === 'Associate Professor' ? 'selected' : '' ?>>Associate Professor</option>
                                     <option value="Professor" <?= $reg_faculty_rank === 'Professor' ? 'selected' : '' ?>>Professor</option>
                                 </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- NON-TEACHING FIELDS -->
+                    <div id="nonteaching-fields" style="display: <?= $reg_account_type === 'Non-teaching' ? 'block' : 'none' ?>;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label class="form-label">Position / Designation *</label>
+                                <input class="form-input no-ic" type="text" name="position" id="position" maxlength="100" placeholder="e.g. Administrative Aide, Registrar Staff" value="<?= e($reg_position) ?>">
                             </div>
                         </div>
                     </div>
@@ -1272,28 +1296,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     document.addEventListener('DOMContentLoaded', () => updateStepper(<?= (int)$reg_step ?>));
     
     function toggleAccountType(type) {
-        const studentFields = document.getElementById('student-fields');
-        const facultyFields = document.getElementById('faculty-fields');
-        
-        const progSelect = document.getElementById('student_program');
-        const yearSelect = document.getElementById('student_year');
-        const rankSelect = document.getElementById('faculty_rank');
+        const isStudent = type === 'Student';
+        const isFaculty = type === 'Faculty';
+        const isNonTeaching = type === 'Non-teaching';
 
-        if (type === 'Student') {
-            studentFields.style.display = 'block';
-            facultyFields.style.display = 'none';
-            
-            progSelect.required = true;
-            yearSelect.required = true;
-            rankSelect.required = false;
-        } else {
-            studentFields.style.display = 'none';
-            facultyFields.style.display = 'block';
-            
-            progSelect.required = false;
-            yearSelect.required = false;
-            rankSelect.required = true;
-        }
+        document.getElementById('student-fields').style.display = isStudent ? 'block' : 'none';
+        document.getElementById('faculty-fields').style.display = isFaculty ? 'block' : 'none';
+        document.getElementById('nonteaching-fields').style.display = isNonTeaching ? 'block' : 'none';
+
+        document.getElementById('student_program').required = isStudent;
+        document.getElementById('student_year').required = isStudent;
+        document.getElementById('faculty_rank').required = isFaculty;
+        document.getElementById('position').required = isNonTeaching;
     }
 </script>
 

@@ -83,7 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             try {
-                $mobilityType = strtolower((string)$program['mobility_direction']) === 'inbound' ? 'Inbound' : 'Outbound';
+                $mobilityType = 'Outbound'; // Inbound participants are entered by admins (admin/inbound_students.php), never via this form.
                 $ins = $pdo->prepare("INSERT INTO applications ({$APP_USER_COL}, program_id, mobility_type, status, created_at) VALUES (?, ?, ?, 'submitted', NOW())");
                 $ins->execute([$userId, $programId, $mobilityType]);
                 $newId = (int)$pdo->lastInsertId();
