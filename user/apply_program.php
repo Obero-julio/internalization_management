@@ -87,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $ins = $pdo->prepare("INSERT INTO applications ({$APP_USER_COL}, program_id, mobility_type, status, created_at) VALUES (?, ?, ?, 'submitted', NOW())");
                 $ins->execute([$userId, $programId, $mobilityType]);
                 $newId = (int)$pdo->lastInsertId();
-                $_SESSION['apply_flash'] = ['type' => 'success', 'msg' => 'Application submitted successfully.'];
+                $_SESSION['apply_flash'] = ['type' => 'success', 'msg' => 'Pre-registration submitted. The administrator will review it and you will be notified. Document upload opens after approval.'];
                 header('Location: ?page=my_applications&id=' . $newId);
                 exit;
             } catch (PDOException $e) {

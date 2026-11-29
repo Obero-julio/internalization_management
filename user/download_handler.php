@@ -35,16 +35,20 @@ $dlInline = false;                              // open in browser instead of do
 
 switch ($dlType) {
     case 'template':
-        $id = (int)($_GET['id'] ?? 0);
+        /* Templates are part of the document stage: only for an application that is past approval */
+        $id    = (int)($_GET['id'] ?? 0);
+        $appId = (int)($_GET['application'] ?? 0);
         $st = $pdo->prepare("
             SELECT pr.requirement_file, r.requirement_name
             FROM program_requirements pr
             INNER JOIN requirements r ON r.id = pr.requirement_id
             INNER JOIN applications a ON a.program_id = pr.program_id
             WHERE pr.id = ? AND a.applicant_id = ?
+              AND (? = 0 OR a.id = ?)
+              AND LOWER(TRIM(a.status)) IN ('approved', 'traveling', 'completed')
             LIMIT 1
         ");
-        $st->execute([$id, $dlUserId]);
+        $st->execute([$id, $dlUserId, $appId, $appId]);
         if ($row = $st->fetch(PDO::FETCH_ASSOC)) {
             $dlRel  = $row['requirement_file'];
             $dlName = $row['requirement_name'];
@@ -52,9 +56,17 @@ switch ($dlType) {
         break;
 
     case 'user_doc':
-        $req = (int)($_GET['req'] ?? 0);
-        $st  = $pdo->prepare("SELECT file_path FROM user_documents WHERE user_id = ? AND requirement_id = ? LIMIT 1");
-        $st->execute([$dlUserId, $req]);
+        /* The file belongs to one application: match it, or an older row saved before application_id existed */
+        $req   = (int)($_GET['req'] ?? 0);
+        $appId = (int)($_GET['application'] ?? 0);
+        $st  = $pdo->prepare("
+            SELECT file_path FROM user_documents
+            WHERE user_id = ? AND requirement_id = ?
+              AND (? = 0 OR application_id = ? OR application_id IS NULL)
+            ORDER BY (application_id IS NULL) ASC, uploaded_at DESC
+            LIMIT 1
+        ");
+        $st->execute([$dlUserId, $req, $appId, $appId]);
         $dlRel    = $st->fetchColumn() ?: null;
         $dlInline = true;
         break;

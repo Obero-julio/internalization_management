@@ -26,29 +26,39 @@ $allowedMimes = [
 ];
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
-/*
- * Uploads are allowed for ANY application status except these.
- * Add or remove values to match what your applications table stores.
- */
-$blockedStatuses = ['rejected', 'declined', 'cancelled', 'canceled', 'withdrawn'];
+require_once __DIR__ . '/../config/application_workflow.php';
 
-/* ---------- Load the applicant's application ---------- */
+/* ---------- Load ALL of the applicant's applications; one is "selected" ---------- */
 $stmt = $pdo->prepare("
-    SELECT program_id, status
-    FROM applications
-    WHERE applicant_id = ? AND program_id IS NOT NULL
-    ORDER BY
-        CASE WHEN LOWER(TRIM(status)) = 'approved' THEN 0 ELSE 1 END,
-        COALESCE(reviewed_at, updated_at, created_at) DESC
-    LIMIT 1
+    SELECT a.id, a.program_id, a.status, a.documents_status, a.created_at, p.program_name,
+           (SELECT COUNT(*) FROM program_requirements pr
+             WHERE pr.program_id = a.program_id AND pr.is_required = 1) AS req_total,
+           (SELECT COUNT(DISTINCT ud.requirement_id) FROM user_documents ud
+             INNER JOIN program_requirements pr2 ON pr2.id = ud.requirement_id
+             WHERE ud.user_id = a.applicant_id AND pr2.program_id = a.program_id AND pr2.is_required = 1
+               AND (ud.application_id = a.id OR ud.application_id IS NULL)
+               AND COALESCE(ud.status, 'pending') <> 'rejected') AS req_done
+    FROM applications a
+    LEFT JOIN programs p ON p.id = a.program_id
+    WHERE a.applicant_id = ? AND a.program_id IS NOT NULL
+    ORDER BY (LOWER(TRIM(a.status)) = 'approved') DESC, a.created_at DESC
 ");
 $stmt->execute([$user_id]);
-$appRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+$myApps = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$userProgramId       = (int)($appRow['program_id'] ?? 0);
-$applicationStatus   = strtolower(trim((string)($appRow['status'] ?? '')));
-$applicationApproved = $appRow && $applicationStatus === 'approved';
-$canUpload           = $appRow && !in_array($applicationStatus, $blockedStatuses, true);
+/* Selected application: ?application=ID (or POST application_id). Must belong to this user. */
+$requestedAppId = (int)($_POST['application_id'] ?? $_GET['application'] ?? 0);
+$selectedApp = null;
+foreach ($myApps as $candidate) {
+    if ((int)$candidate['id'] === $requestedAppId) { $selectedApp = $candidate; break; }
+}
+$selectedApp ??= $myApps[0] ?? null;
+
+$selectedAppId     = (int)($selectedApp['id'] ?? 0);
+$userProgramId     = (int)($selectedApp['program_id'] ?? 0);
+$applicationStatus = wfNormalize($selectedApp['status'] ?? '');
+/* Step 4 of the workflow: documents open ONLY after the admin approves this application. */
+$canUpload = $selectedApp && wfDocumentsUnlocked($applicationStatus);
 
 /* ---------- Handle Upload ---------- */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -63,20 +73,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!checkCsrf()) {
             $message = 'Your session expired. Please refresh and try again.';
             $msgType = 'error';
+        } elseif (!$selectedApp || $requestedAppId !== $selectedAppId) {
+            $message = 'Please choose which application these documents belong to.';
+            $msgType = 'error';
         } elseif (!$canUpload) {
-            $message = 'Your application must be approved before you can upload documents.';
+            $message = 'Documents can only be uploaded after your application has been approved.';
             $msgType = 'error';
         } else {
             $req_id = (int)($_POST['requirement_id'] ?? 0);
             $file   = $_FILES['document'];
 
-            // The requirement must belong to the applicant's own program
+            // The requirement must belong to THIS application's program
             $check = $pdo->prepare("SELECT id FROM program_requirements WHERE id = ? AND program_id = ?");
             $check->execute([$req_id, $userProgramId]);
             $validReq = (bool)$check->fetchColumn();
 
             if (!$validReq) {
-                $message = 'Invalid requirement selected.';
+                $message = 'That requirement does not belong to this application.';
                 $msgType = 'error';
             } elseif ($file['error'] !== UPLOAD_ERR_OK) {
                 $message = match ($file['error']) {
@@ -118,16 +131,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $msgType = 'error';
                         } else {
                             try {
-                                $existing = $pdo->prepare("SELECT id, file_path FROM user_documents WHERE user_id = ? AND requirement_id = ? LIMIT 1");
-                                $existing->execute([$user_id, $req_id]);
+                                /* Match this application's own row first; adopt an old row that
+                                   was saved before uploads were tied to an application. */
+                                $existing = $pdo->prepare("
+                                    SELECT id, file_path FROM user_documents
+                                    WHERE user_id = ? AND requirement_id = ?
+                                      AND (application_id = ? OR application_id IS NULL)
+                                    ORDER BY (application_id IS NULL) ASC
+                                    LIMIT 1
+                                ");
+                                $existing->execute([$user_id, $req_id, $selectedAppId]);
                                 $existingRow = $existing->fetch(PDO::FETCH_ASSOC);
 
                                 if ($existingRow) {
-                                    $stmt = $pdo->prepare("UPDATE user_documents SET file_path = ?, uploaded_at = NOW() WHERE id = ?");
-                                    $stmt->execute([$relativePath, $existingRow['id']]);
+                                    // A replaced file goes back to "pending" for the admin to re-check
+                                    $stmt = $pdo->prepare("UPDATE user_documents SET file_path = ?, application_id = ?, status = 'pending', uploaded_at = NOW() WHERE id = ?");
+                                    $stmt->execute([$relativePath, $selectedAppId, $existingRow['id']]);
                                 } else {
-                                    $stmt = $pdo->prepare("INSERT INTO user_documents (user_id, requirement_id, file_path, uploaded_at) VALUES (?, ?, ?, NOW())");
-                                    $stmt->execute([$user_id, $req_id, $relativePath]);
+                                    $stmt = $pdo->prepare("INSERT INTO user_documents (user_id, application_id, requirement_id, file_path, status, uploaded_at) VALUES (?, ?, ?, ?, 'pending', NOW())");
+                                    $stmt->execute([$user_id, $selectedAppId, $req_id, $relativePath]);
                                 }
 
                                 // Remove the old file after the DB change succeeded
@@ -139,11 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     }
                                 }
 
-                                $requiredCountStmt = $pdo->prepare("
-                                    SELECT COUNT(*)
-                                    FROM program_requirements
-                                    WHERE program_id = ? AND is_required = 1
-                                ");
+                                $requiredCountStmt = $pdo->prepare("SELECT COUNT(*) FROM program_requirements WHERE program_id = ? AND is_required = 1");
                                 $requiredCountStmt->execute([$userProgramId]);
                                 $requiredCount = (int)$requiredCountStmt->fetchColumn();
 
@@ -152,17 +170,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     FROM user_documents ud
                                     INNER JOIN program_requirements pr ON pr.id = ud.requirement_id
                                     WHERE ud.user_id = ? AND pr.program_id = ? AND pr.is_required = 1
+                                      AND (ud.application_id = ? OR ud.application_id IS NULL)
+                                      AND COALESCE(ud.status, 'pending') <> 'rejected'
                                 ");
-                                $submittedCountStmt->execute([$user_id, $userProgramId]);
+                                $submittedCountStmt->execute([$user_id, $userProgramId, $selectedAppId]);
                                 $submittedCount = (int)$submittedCountStmt->fetchColumn();
 
+                                // Update THIS application only (not every application to the same program)
                                 $documentsStatus = $requiredCount > 0 && $submittedCount >= $requiredCount ? 'complete' : 'incomplete';
-                                $statusStmt = $pdo->prepare("
-                                    UPDATE applications
-                                    SET documents_status = ?
-                                    WHERE applicant_id = ? AND program_id = ?
-                                ");
-                                $statusStmt->execute([$documentsStatus, $user_id, $userProgramId]);
+                                $statusStmt = $pdo->prepare("UPDATE applications SET documents_status = ? WHERE id = ? AND applicant_id = ?");
+                                $statusStmt->execute([$documentsStatus, $selectedAppId, $user_id]);
 
                                 $message = 'Document uploaded successfully!';
                                 $msgType = 'success';
@@ -180,11 +197,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-/* ---------- Fetch requirements ---------- */
+/* ---------- Fetch the checklist for the selected application's program ---------- */
 $requirements           = [];
 $programHasRequirements = false;
 
-if ($userProgramId > 0) {
+/* The checklist is only loaded once the application is approved (or already past approval). */
+if ($selectedApp && wfPassedApproval($applicationStatus)) {
     $stmt = $pdo->prepare("
         SELECT
             pr.id,
@@ -193,14 +211,21 @@ if ($userProgramId > 0) {
             r.requirement_name,
             r.description,
             ud.file_path              AS uploaded_file,
-            ud.uploaded_at
+            ud.uploaded_at,
+            COALESCE(ud.status, 'pending') AS review_status
         FROM program_requirements pr
         INNER JOIN requirements r   ON pr.requirement_id = r.id
-        LEFT JOIN user_documents ud ON ud.requirement_id = pr.id AND ud.user_id = ?
+        LEFT JOIN user_documents ud ON ud.id = (
+            SELECT ud2.id FROM user_documents ud2
+            WHERE ud2.user_id = ? AND ud2.requirement_id = pr.id
+              AND (ud2.application_id = ? OR ud2.application_id IS NULL)
+            ORDER BY (ud2.application_id IS NULL) ASC, ud2.uploaded_at DESC
+            LIMIT 1
+        )
         WHERE pr.program_id = ?
-        ORDER BY r.requirement_name ASC
+        ORDER BY pr.is_required DESC, r.requirement_name ASC
     ");
-    $stmt->execute([$user_id, $userProgramId]);
+    $stmt->execute([$user_id, $selectedAppId, $userProgramId]);
     $requirements           = $stmt->fetchAll(PDO::FETCH_ASSOC);
     $programHasRequirements = count($requirements) > 0;
 }
@@ -276,14 +301,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (int)($_POST['online_form_id'] ?? 0
     }
 }
 
-/* Progress: count only required docs */
+/* Progress: required docs that are uploaded and not rejected */
 $requiredReqs = array_filter($requirements, static fn(array $r): bool => !empty($r['is_required']));
 $totalReqs    = count($requiredReqs);
 $uploadedReqs = 0;
 foreach ($requiredReqs as $r) {
-    if (!empty($r['uploaded_file'])) $uploadedReqs++;
+    if (!empty($r['uploaded_file']) && $r['review_status'] !== 'rejected') $uploadedReqs++;
 }
 $progressPercent = $totalReqs > 0 ? round(($uploadedReqs / $totalReqs) * 100) : 0;
+$stepperDocs     = $selectedApp ? ['done' => $uploadedReqs, 'total' => $totalReqs] : null;
 ?>
 <style>
     .requirements-summary { background: var(--bg-main); border: 1px solid var(--border-light); border-radius: var(--radius); padding: 32px; margin-bottom: 40px; box-shadow: var(--shadow-sm); }
@@ -334,11 +360,12 @@ $progressPercent = $totalReqs > 0 ? round(($uploadedReqs / $totalReqs) * 100) : 
     }
 </style>
 
+<link rel="stylesheet" href="../asset/css/approval_stepper.css">
 <div class="content-card">
     <div class="page-header">
         <div>
             <h2><?= $page === 'forms_requirements' ? 'Forms & Requirements' : 'Upload Documents' ?></h2>
-            <p>Manage and submit the required documents for your application.</p>
+            <p>Documents open after the administrator approves your application.</p>
         </div>
     </div>
 
@@ -424,109 +451,171 @@ $progressPercent = $totalReqs > 0 ? round(($uploadedReqs / $totalReqs) * 100) : 
         <?php endif; ?>
     <?php endif; ?>
 
-    <?php if ($userProgramId <= 0): ?>
+    <?php if (!$selectedApp): ?>
         <!-- No application yet -->
         <div class="empty-state">
             <div class="empty-icon"><i class="fa-solid fa-folder-open"></i></div>
             <h4 style="font-size:1.25rem; font-family:var(--font-heading); color:var(--psu-navy); margin-bottom:8px;">No application on file</h4>
             <p style="color:var(--text-muted); font-size:0.95rem; max-width:420px; margin:0 auto 24px;">
-                Submit an application to a program first. Once it is approved, your program-specific requirements will appear here.
+                Submit a pre-registration for a program first. Once the administrator approves it, that program's document checklist will appear here.
             </p>
             <a href="?page=available_programs" style="display:inline-flex; padding:12px 24px; background:var(--psu-gold); color:var(--psu-navy); border-radius:var(--radius-sm); font-family:var(--font-heading); font-weight:700; text-decoration:none;">
                 <i class="fa-solid fa-globe" style="margin-right:8px;"></i> Browse Programs
             </a>
         </div>
-    <?php elseif (!$programHasRequirements): ?>
-        <!-- Application exists, but program has no requirements configured -->
-        <div class="empty-state">
-            <div class="empty-icon"><i class="fa-solid fa-list-check"></i></div>
-            <h4 style="font-size:1.25rem; font-family:var(--font-heading); color:var(--psu-navy); margin-bottom:8px;">No requirements configured</h4>
-            <p style="color:var(--text-muted); font-size:0.95rem; max-width:460px; margin:0 auto 24px;">
-                Your program has no requirements attached yet. Please check back later or contact the program coordinator.
-            </p>
-        </div>
     <?php else: ?>
-        <?php if (!$canUpload): ?>
-            <div class="program-alert warning" style="margin-bottom:24px;">
-                <i class="fa-solid fa-clock"></i>
-                Your application status is <strong><?= h($applicationStatus ?: 'unknown') ?></strong>. Uploading is not available for this status yet.
-            </div>
+
+        <?php if (count($myApps) > 1): ?>
+            <div class="wf-label" style="margin-top:8px;">Upload documents for</div>
+            <nav class="wf-apps" aria-label="Choose application">
+                <?php foreach ($myApps as $ma):
+                    $maOpen = wfDocumentsUnlocked($ma['status']);
+                ?>
+                    <a class="wf-app-tab <?= (int)$ma['id'] === $selectedAppId ? 'is-active' : '' ?>"
+                       href="?page=<?= h($page) ?>&application=<?= (int)$ma['id'] ?>"
+                       <?= (int)$ma['id'] === $selectedAppId ? 'aria-current="true"' : '' ?>>
+                        <strong><?= h($ma['program_name'] ?? 'Program') ?></strong>
+                        <small>
+                            <?= h(wfStatusLabel($ma['status'])) ?>
+                            <?php if ($maOpen): ?> · <?= (int)$ma['req_done'] ?>/<?= (int)$ma['req_total'] ?> required<?php endif; ?>
+                        </small>
+                    </a>
+                <?php endforeach; ?>
+            </nav>
         <?php endif; ?>
 
-        <div class="requirements-summary">
-            <div class="progress-header">
-                <div class="progress-title">Document Checklist Progress</div>
-                <div class="progress-text"><?= $uploadedReqs ?> of <?= $totalReqs ?> Completed</div>
+        <?= wfRenderStepper($applicationStatus, $stepperDocs) ?>
+
+        <?php [$bTone, $bIcon, $bHead, $bBody] = wfBanner($applicationStatus); ?>
+        <div class="wf-panel wf-<?= h($bTone) ?>" role="status">
+            <i class="fa-solid <?= h($bIcon) ?>" aria-hidden="true"></i>
+            <div>
+                <h4><?= h($bHead) ?></h4>
+                <p><?= h($bBody) ?></p>
+                <div class="wf-actions">
+                    <a class="wf-btn wf-btn-ghost" href="?page=my_application_detail&id=<?= $selectedAppId ?>"><i class="fa-regular fa-file-lines"></i> View application</a>
+                    <?php if ($applicationStatus === 'rejected'): ?>
+                        <a class="wf-btn wf-btn-gold" href="?page=available_programs"><i class="fa-solid fa-globe"></i> Browse other programs</a>
+                    <?php endif; ?>
+                </div>
             </div>
-            <div class="progress-bar-bg">
-                <div class="progress-bar-fill" style="width: <?= $progressPercent ?>%;"></div>
+        </div>
+
+        <?php if (wfPassedApproval($applicationStatus) && !$programHasRequirements): ?>
+            <!-- Approved, but the program has no requirements configured -->
+            <div class="empty-state">
+                <div class="empty-icon"><i class="fa-solid fa-list-check"></i></div>
+                <h4 style="font-size:1.25rem; font-family:var(--font-heading); color:var(--psu-navy); margin-bottom:8px;">No requirements configured</h4>
+                <p style="color:var(--text-muted); font-size:0.95rem; max-width:460px; margin:0 auto 24px;">
+                    <?= h($selectedApp['program_name'] ?? 'This program') ?> has no document requirements yet. Please check back later or contact the program coordinator.
+                </p>
             </div>
-            <div class="req-pill-grid">
+        <?php elseif (wfPassedApproval($applicationStatus)): ?>
+
+            <div class="requirements-summary">
+                <div class="progress-header">
+                    <div class="progress-title">Checklist: <?= h($selectedApp['program_name'] ?? 'Your program') ?></div>
+                    <div class="progress-text"><?= $uploadedReqs ?> of <?= $totalReqs ?> required uploaded</div>
+                </div>
+                <div class="progress-bar-bg">
+                    <div class="progress-bar-fill" style="width: <?= $progressPercent ?>%;"></div>
+                </div>
+                <div class="req-pill-grid">
+                    <?php foreach ($requirements as $req):
+                        $pillDone = !empty($req['uploaded_file']) && $req['review_status'] !== 'rejected';
+                    ?>
+                        <div class="req-pill <?= $pillDone ? 'completed' : '' ?>">
+                            <i class="fa-solid <?= $pillDone ? 'fa-check-circle' : 'fa-circle-notch' ?>"></i>
+                            <?= h($req['requirement_name']) ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+
+            <h3 id="required-documents" style="font-family:var(--font-heading); font-size:1.25rem; color:var(--psu-navy); margin-bottom:8px;">Required Documents for <?= h($selectedApp['program_name'] ?? 'Your Program') ?></h3>
+            <p style="color:var(--text-muted); font-size:0.95rem; margin-bottom:24px;">
+                Upload clear copies (PDF, JPG, or PNG, max 5 MB each). Each file is saved against this application only.
+            </p>
+
+            <div class="checklist-grid">
                 <?php foreach ($requirements as $req):
                     $isUploaded = !empty($req['uploaded_file']);
+                    $review     = $isUploaded ? (string)$req['review_status'] : 'missing';
+                    $itemDone   = $isUploaded && $review !== 'rejected';
+                    $chipLabel  = match ($review) {
+                        'approved' => 'Verified by admin',
+                        'rejected' => 'Rejected. Please upload again',
+                        'pending'  => 'Uploaded. Awaiting review',
+                        default    => 'Not uploaded',
+                    };
+                    $chipIcon = match ($review) {
+                        'approved' => 'fa-circle-check',
+                        'rejected' => 'fa-circle-xmark',
+                        'pending'  => 'fa-clock',
+                        default    => 'fa-circle',
+                    };
                 ?>
-                    <div class="req-pill <?= $isUploaded ? 'completed' : '' ?>">
-                        <i class="fa-solid <?= $isUploaded ? 'fa-check-circle' : 'fa-circle-notch' ?>"></i>
-                        <?= h($req['requirement_name']) ?>
+                    <div class="checklist-item <?= $itemDone ? 'completed' : '' ?>">
+                        <div class="checklist-icon">
+                            <i class="fa-solid <?= $itemDone ? 'fa-check' : 'fa-file-arrow-up' ?>"></i>
+                        </div>
+                        <div class="checklist-info">
+                            <strong><?= h($req['requirement_name']) ?></strong>
+                            <small><?= !empty($req['is_required']) ? 'Required Document' : 'Optional Document' ?></small>
+                            <small><?= h($req['description'] ?? 'No description provided.') ?></small>
+                            <span><span class="wf-chip <?= h($review) ?>"><i class="fa-solid <?= h($chipIcon) ?>"></i> <?= h($chipLabel) ?></span></span>
+
+                            <?php if (!empty($req['template_file'])): ?>
+                                <a href="dashboard.php?page=<?= h($page) ?>&download_type=template&id=<?= (int)$req['id'] ?>&application=<?= $selectedAppId ?>" class="view-file">
+                                    <i class="fa-solid fa-download"></i> Download template
+                                </a>
+                            <?php endif; ?>
+
+                            <?php if ($isUploaded): ?>
+                                <a href="dashboard.php?page=<?= h($page) ?>&download_type=user_doc&req=<?= (int)$req['id'] ?>&application=<?= $selectedAppId ?>" class="view-file" target="_blank" rel="noopener">
+                                    <i class="fa-solid fa-eye"></i> View uploaded file
+                                </a>
+                                <?php if (!empty($req['uploaded_at'])): ?>
+                                    <small class="uploaded-date">Uploaded <?= h(date('M d, Y g:i A', strtotime($req['uploaded_at']))) ?></small>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        </div>
+
+                        <div class="checklist-action">
+                            <?php if ($canUpload && $review !== 'approved'): ?>
+                                <form method="POST" action="?page=<?= h($page) ?>&application=<?= $selectedAppId ?>" enctype="multipart/form-data" class="upload-form">
+                                    <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
+                                    <input type="hidden" name="application_id" value="<?= $selectedAppId ?>">
+                                    <input type="hidden" name="requirement_id" value="<?= (int)$req['id'] ?>">
+                                    <label class="upload-btn">
+                                        <i class="fa-solid fa-upload upload-icon"></i>
+                                        <span class="upload-label"><?= $isUploaded ? 'Replace' : 'Upload' ?></span>
+                                        <input type="file" name="document" accept=".pdf,.jpg,.jpeg,.png" onchange="submitUpload(this)" required>
+                                    </label>
+                                </form>
+                            <?php elseif ($review === 'approved'): ?>
+                                <span class="wf-chip approved"><i class="fa-solid fa-lock"></i> Locked: verified</span>
+                            <?php else: ?>
+                                <span class="wf-lock-note"><i class="fa-solid fa-lock"></i> Uploads closed</span>
+                            <?php endif; ?>
+                        </div>
                     </div>
                 <?php endforeach; ?>
             </div>
-        </div>
-
-        <h3 id="required-documents" style="font-family:var(--font-heading); font-size:1.25rem; color:var(--psu-navy); margin-bottom:8px;">Required Documents for Your Program</h3>
-        <p style="color:var(--text-muted); font-size:0.95rem; margin-bottom:24px;">
-            Please upload clear copies of the following documents (PDF, JPG, or PNG, max 5 MB each).
-        </p>
-
-        <div class="checklist-grid">
-            <?php foreach ($requirements as $req):
-                $isUploaded = !empty($req['uploaded_file']);
-            ?>
-                <div class="checklist-item <?= $isUploaded ? 'completed' : '' ?>">
-                    <div class="checklist-icon">
-                        <i class="fa-solid <?= $isUploaded ? 'fa-check' : 'fa-file-arrow-up' ?>"></i>
-                    </div>
-                    <div class="checklist-info">
-                        <strong><?= h($req['requirement_name']) ?></strong>
-                        <small><?= !empty($req['is_required']) ? 'Required Document' : 'Optional Document' ?></small>
-                        <small><?= h($req['description'] ?? 'No description provided.') ?></small>
-
-                        <?php if (!empty($req['template_file'])): ?>
-                            <a href="dashboard.php?page=<?= h($page) ?>&download_type=template&id=<?= (int)$req['id'] ?>" class="view-file">
-                                <i class="fa-solid fa-download"></i> Download template
-                            </a>
-                        <?php endif; ?>
-
-                        <?php if ($isUploaded): ?>
-                            <a href="dashboard.php?page=<?= h($page) ?>&download_type=user_doc&req=<?= (int)$req['id'] ?>" class="view-file" target="_blank" rel="noopener">
-                                <i class="fa-solid fa-eye"></i> View uploaded file
-                            </a>
-                            <?php if (!empty($req['uploaded_at'])): ?>
-                                <small class="uploaded-date">Uploaded <?= h(date('M d, Y g:i A', strtotime($req['uploaded_at']))) ?></small>
-                            <?php endif; ?>
-                        <?php endif; ?>
-                    </div>
-
-                    <div class="checklist-action">
-                        <?php if ($canUpload): ?>
-                            <form method="POST" enctype="multipart/form-data" class="upload-form">
-                                <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
-                                <input type="hidden" name="requirement_id" value="<?= (int)$req['id'] ?>">
-                                <label class="upload-btn">
-                                    <i class="fa-solid fa-upload upload-icon"></i>
-                                    <span class="upload-label"><?= $isUploaded ? 'Replace' : 'Upload' ?></span>
-                                    <input type="file" name="document" accept=".pdf,.jpg,.jpeg,.png" onchange="submitUpload(this)" required>
-                                </label>
-                            </form>
-                        <?php else: ?>
-                            <span class="badge-success" style="background:#fffbeb; color:#92400e; border-color:#fde68a;">
-                                <i class="fa-solid fa-clock" style="margin-right:6px;"></i> Awaiting Approval
-                            </span>
-                        <?php endif; ?>
-                    </div>
-                </div>
-            <?php endforeach; ?>
-        </div>
+        <?php else: ?>
+            <!-- Submitted / under review / rejected: the checklist is intentionally NOT shown yet -->
+            <div class="empty-state" id="required-documents">
+                <div class="empty-icon"><i class="fa-solid <?= $applicationStatus === 'rejected' ? 'fa-ban' : 'fa-lock' ?>"></i></div>
+                <h4 style="font-size:1.25rem; font-family:var(--font-heading); color:var(--psu-navy); margin-bottom:8px;">
+                    <?= $applicationStatus === 'rejected' ? 'No documents needed' : 'Document checklist is locked' ?>
+                </h4>
+                <p style="color:var(--text-muted); font-size:0.95rem; max-width:460px; margin:0 auto;">
+                    <?= $applicationStatus === 'rejected'
+                        ? 'This application was not approved, so there is nothing to upload for it.'
+                        : 'The checklist for ' . h($selectedApp['program_name'] ?? 'your program') . ' unlocks as soon as the administrator approves your application.' ?>
+                </p>
+            </div>
+        <?php endif; ?>
     <?php endif; ?>
 </div>
 
