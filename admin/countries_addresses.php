@@ -45,9 +45,22 @@ if (!function_exists('h')) {
     }
 }
 
-/* Complete address for the table.
-   If the saved address already is a full address (contains the province and country), show it as is.
-   Otherwise build it from the parts: street, city, province, region, postal code, country. */
+/* Countries that have no province/state subdivision in the UI.
+   For these, province is optional on the server. */
+function countryHasProvinces(string $country): bool {
+    static $noProvinces = [
+        'singapore', 'monaco', 'vatican city', 'san marino', 'liechtenstein',
+        'andorra', 'malta', 'luxembourg', 'bahrain', 'nauru', 'tuvalu',
+        'marshall islands', 'palau', 'kiribati', 'maldives', 'seychelles',
+        'mauritius', 'comoros', 'sao tome and pr�ncipe', 'sao tome and principe',
+        'antigua and barbuda', 'barbados', 'grenada', 'dominica',
+        'saint kitts and nevis', 'saint lucia', 'saint vincent and the grenadines',
+        'trinidad and tobago', 'brunei', 'timor-leste', 'djibouti'
+    ];
+    return !in_array(mb_strtolower(trim($country)), $noProvinces, true);
+}
+
+/* Complete address for the table — deterministic rebuild from parts. */
 function buildFullAddress(array $r): string {
     $street   = trim((string)($r['street_address'] ?? ''));
     $city     = trim((string)($r['city'] ?? ''));
@@ -56,13 +69,8 @@ function buildFullAddress(array $r): string {
     $postal   = trim((string)($r['postal_code'] ?? ''));
     $country  = trim((string)($r['country_name'] ?? ''));
 
-    if ($street !== '' && $country !== '' && stripos($street, $country) !== false
-        && ($province === '' || stripos($street, $province) !== false)) {
-        return $street;
-    }
-
     $seen = [];
-    $out = [];
+    $out  = [];
     foreach ([$street, $city, $province, $region, $postal, $country] as $part) {
         if ($part === '') continue;
         $k = mb_strtolower($part);
@@ -77,6 +85,7 @@ function buildFullAddress(array $r): string {
    AJAX ENDPOINTS
    =================================================== */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    while (ob_get_level()) { ob_end_clean(); }   // discard any dashboard HTML
     header('Content-Type: application/json');
     checkCsrf();
 
@@ -94,7 +103,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             echo json_encode(['ok' => false, 'error' => 'Country name is required.']);
             exit();
         }
-        if ($province === '') {
+        // Province is only required for countries that actually have provinces.
+        if ($province === '' && countryHasProvinces($country)) {
             echo json_encode(['ok' => false, 'error' => 'Province/State is required.']);
             exit();
         }
@@ -177,6 +187,7 @@ $fCountry  = trim((string)($_GET['f_country'] ?? ''));
 $fRegion   = trim((string)($_GET['f_region'] ?? ''));
 $fProvince = trim((string)($_GET['f_province'] ?? ''));
 $fCity     = trim((string)($_GET['f_city'] ?? ''));
+$searchQ   = trim((string)($_GET['q'] ?? ''));
 
 if ($fCountry === '')  { $fRegion = ''; }
 if ($fRegion === '')   { $fProvince = ''; }
@@ -206,8 +217,16 @@ $where = []; $params = [];
 foreach ([['country_name', $fCountry], ['region', $fRegion], ['province', $fProvince], ['city', $fCity]] as [$col, $val]) {
     if ($val !== '') { $where[] = "$col = ?"; $params[] = $val; }
 }
+
+/* Server-side search across ALL pages */
+if ($searchQ !== '') {
+    $like = '%' . $searchQ . '%';
+    $where[] = "(country_name LIKE ? OR region LIKE ? OR province LIKE ? OR city LIKE ? OR postal_code LIKE ? OR street_address LIKE ?)";
+    array_push($params, $like, $like, $like, $like, $like, $like);
+}
+
 $whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
-$hasFilter = ($fCountry !== '');
+$hasFilter = ($fCountry !== '' || $searchQ !== '');
 
 /* FETCH PAGINATION */
 $cnt = $pdo->prepare("SELECT COUNT(*) FROM countries_addresses $whereSql");
@@ -228,7 +247,7 @@ $stmt->execute($params);
 $countries = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $keepQ = $_GET;
-unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province'], $keepQ['f_city']);
+unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province'], $keepQ['f_city'], $keepQ['q']);
 ?>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -277,7 +296,6 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
     .table-card tbody tr { border-bottom: 1px solid var(--color-border); transition: background 0.2s; }
     .table-card tbody tr:hover { background: #f8fafc; }
     .table-card tbody td { padding: 16px 20px; color: var(--color-text-secondary); vertical-align: middle; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* Full address wraps onto several lines so nothing is cut off */
     .table-card tbody td.address-cell { white-space: normal; min-width: 260px; max-width: 360px; line-height: 1.45; overflow: visible; text-overflow: clip; word-break: break-word; }
 
     .country-cell { display: flex; align-items: center; gap: 12px; }
@@ -347,15 +365,58 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
     <p>Manage partner countries and their associated addresses.</p>
   </div>
 
-  <div class="toolbar">
+  <form method="get" id="searchForm" class="toolbar">
     <div class="search-wrap">
       <i class="fa-solid fa-magnifying-glass"></i>
-      <input type="text" id="searchInput" placeholder="Search countries…">
+      <input type="text" id="searchInput" name="q" placeholder="Search countries, regions, cities…" value="<?= h($searchQ) ?>">
     </div>
+    <?php if ($hasFilter): ?>
+      <a class="filter-clear" href="?" title="Clear filters"><i class="fa-solid fa-xmark"></i> Clear</a>
+    <?php endif; ?>
     <button type="button" class="create-btn" id="btnAddCountry">
       <i class="fa-solid fa-plus"></i> Add Country / Address
     </button>
-  </div>
+  </form>
+
+  <form method="get" class="filter-bar" id="filterForm">
+    <input type="hidden" name="q" value="<?= h($searchQ) ?>">
+    <div class="filter-item">
+      <label for="f_country">Country</label>
+      <select name="f_country" id="f_country" onchange="this.form.submit()">
+        <option value="">All Countries</option>
+        <?php foreach ($optCountries as $c): ?>
+          <option value="<?= h($c) ?>" <?= $fCountry === $c ? 'selected' : '' ?>><?= h($c) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div class="filter-item">
+      <label for="f_region">Region</label>
+      <select name="f_region" id="f_region" onchange="this.form.submit()" <?= $fCountry === '' ? 'disabled' : '' ?>>
+        <option value="">All Regions</option>
+        <?php foreach ($optRegions as $r): ?>
+          <option value="<?= h($r) ?>" <?= $fRegion === $r ? 'selected' : '' ?>><?= h($r) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div class="filter-item">
+      <label for="f_province">Province</label>
+      <select name="f_province" id="f_province" onchange="this.form.submit()" <?= $fRegion === '' ? 'disabled' : '' ?>>
+        <option value="">All Provinces</option>
+        <?php foreach ($optProvinces as $p): ?>
+          <option value="<?= h($p) ?>" <?= $fProvince === $p ? 'selected' : '' ?>><?= h($p) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div class="filter-item">
+      <label for="f_city">City</label>
+      <select name="f_city" id="f_city" onchange="this.form.submit()" <?= $fProvince === '' ? 'disabled' : '' ?>>
+        <option value="">All Cities</option>
+        <?php foreach ($optCities as $ct): ?>
+          <option value="<?= h($ct) ?>" <?= $fCity === $ct ? 'selected' : '' ?>><?= h($ct) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+  </form>
 
   <div class="table-card">
     <table id="countriesTable">
@@ -379,25 +440,25 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
               $displayStatus = $isActive ? 'Active' : 'Inactive';
               $fullAddress = buildFullAddress($row);
             ?>
-        <tr data-id="<?= (int)$row['id'] ?>" data-search="<?= htmlspecialchars(strtolower($row['country_name'].' '.$row['region'].' '.$row['province'].' '.$row['city'].' '.$fullAddress)) ?>">
+        <tr data-id="<?= (int)$row['id'] ?>">
             <td>
                 <div class="country-cell">
                     <div class="country-icon"><i class="fa fa-flag"></i></div>
-                    <div class="country-info"><strong><?= htmlspecialchars($row['country_name']) ?></strong></div>
+                    <div class="country-info"><strong><?= h($row['country_name']) ?></strong></div>
                 </div>
             </td>
-            <td><?= htmlspecialchars($row['region']) ?></td>
-            <td><?= htmlspecialchars($row['province']) ?></td>
-            <td><?= htmlspecialchars($row['city']) ?></td>
-            <td class="address-cell" title="<?= htmlspecialchars($fullAddress) ?>"><?= htmlspecialchars($fullAddress) ?></td>
+            <td><?= h($row['region']) ?></td>
+            <td><?= h($row['province']) ?></td>
+            <td><?= h($row['city']) ?></td>
+            <td class="address-cell" title="<?= h($fullAddress) ?>"><?= h($fullAddress) ?></td>
             <td>
-                <button type="button" class="status-badge status-toggle <?= $isActive ? 'status-active' : 'status-inactive' ?>" data-id="<?= (int)$row['id'] ?>" data-status="<?= htmlspecialchars($displayStatus) ?>">
-                    <?= htmlspecialchars($displayStatus) ?>
+                <button type="button" class="status-badge status-toggle <?= $isActive ? 'status-active' : 'status-inactive' ?>" data-id="<?= (int)$row['id'] ?>" data-status="<?= h($displayStatus) ?>">
+                    <?= h($displayStatus) ?>
                 </button>
             </td>
             <td>
                 <div class="actions">
-                  <button type="button" class="action-btn edit-btn" title="Edit" data-id="<?= (int)$row['id'] ?>" data-country="<?= htmlspecialchars($row['country_name'], ENT_QUOTES) ?>" data-region="<?= htmlspecialchars($row['region'], ENT_QUOTES) ?>" data-province="<?= htmlspecialchars($row['province'], ENT_QUOTES) ?>" data-city="<?= htmlspecialchars($row['city'], ENT_QUOTES) ?>" data-postal="<?= htmlspecialchars($row['postal_code'] ?? '', ENT_QUOTES) ?>" data-address="<?= htmlspecialchars($row['street_address'], ENT_QUOTES) ?>">
+                  <button type="button" class="action-btn edit-btn" title="Edit" data-id="<?= (int)$row['id'] ?>" data-country="<?= h($row['country_name']) ?>" data-region="<?= h($row['region']) ?>" data-province="<?= h($row['province']) ?>" data-city="<?= h($row['city']) ?>" data-postal="<?= h($row['postal_code'] ?? '') ?>" data-address="<?= h($row['street_address']) ?>">
                     <i class="fa-solid fa-pen"></i>
                   </button>
                   <button type="button" class="action-btn delete-btn" title="Delete" data-id="<?= (int)$row['id'] ?>">
@@ -413,7 +474,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
                   <div class="empty-state" style="text-align:center; padding:40px;">
                       <div class="empty-state-icon" style="font-size:2rem; color:#94a3b8; margin-bottom:12px;"><i class="fa-solid fa-earth-americas"></i></div>
                       <h3 style="margin-bottom:6px; color:#0f172a;">No Countries Found</h3>
-                      <p style="color:#64748b; font-size:0.85rem;">No country and address records have been added yet.</p>
+                      <p style="color:#64748b; font-size:0.85rem;">No country and address records match your criteria.</p>
                   </div>
               </td>
           </tr>
@@ -425,7 +486,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
         <span>Showing <?= count($countries) ?> of <?= $totalCount ?> Countries Addresses<?= $hasFilter ? ' (filtered)' : '' ?></span>
         <div class="pages">
             <?php
-                $baseQ = array_merge($_GET, []);
+                $baseQ = $_GET;
                 unset($baseQ['p']);
             ?>
             <?php if ($page > 1): ?>
@@ -434,7 +495,11 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
                 <button class="page-arrow" disabled><i class="fa fa-angle-left"></i></button>
             <?php endif; ?>
 
-            <?php for ($i = 1; $i <= $totalPages; $i++): ?>
+            <?php
+              $start = max(1, $page - 2);
+              $end   = min($totalPages, $page + 2);
+              for ($i = $start; $i <= $end; $i++):
+            ?>
                 <a href="?<?= h(http_build_query(array_merge($baseQ, ['p' => $i]))) ?>" class="<?= $i === $page ? 'active' : '' ?>"><?= $i ?></a>
             <?php endfor; ?>
 
@@ -463,7 +528,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
     </div>
 
     <form id="countryForm">
-      <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken) ?>">
+      <input type="hidden" name="csrf_token" value="<?= h($csrfToken) ?>">
       <input type="hidden" name="action" id="formAction" value="add">
       <input type="hidden" name="id" id="formId" value="">
 
@@ -484,7 +549,7 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
             </div>
           </div>
           <div class="form-group">
-            <label class="form-label" for="province"><i class="fa-solid fa-location-dot"></i> Province/State *</label>
+            <label class="form-label" for="province"><i class="fa-solid fa-location-dot"></i> Province/State <span id="provinceStar">*</span></label>
             <div class="combo">
               <input type="text" id="province" name="province" class="form-input" placeholder="Type a letter to search…" maxlength="100" autocomplete="off">
               <ul class="combo-list" id="province_list"></ul>
@@ -556,12 +621,21 @@ unset($keepQ['p'], $keepQ['f_country'], $keepQ['f_region'], $keepQ['f_province']
 <script>
 document.addEventListener("DOMContentLoaded", () => {
   const csrfToken = window.COUNTRIES_CSRF;
-  const endpoint = window.location.pathname + window.location.search;
-
+const endpoint = window.location.pathname + '?page=countries_addresses';
   /* ---------- DATA ---------- */
   const COUNTRIES = "Afghanistan,Albania,Algeria,Andorra,Angola,Antigua and Barbuda,Argentina,Armenia,Australia,Austria,Azerbaijan,Bahamas,Bahrain,Bangladesh,Barbados,Belarus,Belgium,Belize,Benin,Bhutan,Bolivia,Bosnia and Herzegovina,Botswana,Brazil,Brunei,Bulgaria,Burkina Faso,Burundi,Cabo Verde,Cambodia,Cameroon,Canada,Central African Republic,Chad,Chile,China,Colombia,Comoros,Congo,Costa Rica,Croatia,Cuba,Cyprus,Czech Republic,Denmark,Djibouti,Dominica,Dominican Republic,Ecuador,Egypt,El Salvador,Equatorial Guinea,Eritrea,Estonia,Eswatini,Ethiopia,Fiji,Finland,France,Gabon,Gambia,Georgia,Germany,Ghana,Greece,Grenada,Guatemala,Guinea,Guinea-Bissau,Guyana,Haiti,Honduras,Hungary,Iceland,India,Indonesia,Iran,Iraq,Ireland,Israel,Italy,Ivory Coast,Jamaica,Japan,Jordan,Kazakhstan,Kenya,Kiribati,Kuwait,Kyrgyzstan,Laos,Latvia,Lebanon,Lesotho,Liberia,Libya,Liechtenstein,Lithuania,Luxembourg,Madagascar,Malawi,Malaysia,Maldives,Mali,Malta,Marshall Islands,Mauritania,Mauritius,Mexico,Micronesia,Moldova,Monaco,Mongolia,Montenegro,Morocco,Mozambique,Myanmar,Namibia,Nauru,Nepal,Netherlands,New Zealand,Nicaragua,Niger,Nigeria,North Korea,North Macedonia,Norway,Oman,Pakistan,Palau,Palestine,Panama,Papua New Guinea,Paraguay,Peru,Philippines,Poland,Portugal,Qatar,Romania,Russia,Rwanda,Saint Kitts and Nevis,Saint Lucia,Saint Vincent and the Grenadines,Samoa,San Marino,Sao Tome and Principe,Saudi Arabia,Senegal,Serbia,Seychelles,Sierra Leone,Singapore,Slovakia,Slovenia,Solomon Islands,Somalia,South Africa,South Korea,South Sudan,Spain,Sri Lanka,Sudan,Suriname,Sweden,Switzerland,Syria,Taiwan,Tajikistan,Tanzania,Thailand,Timor-Leste,Togo,Tonga,Trinidad and Tobago,Tunisia,Turkey,Turkmenistan,Tuvalu,Uganda,Ukraine,United Arab Emirates,United Kingdom,United States,Uruguay,Uzbekistan,Vanuatu,Vatican City,Venezuela,Vietnam,Yemen,Zambia,Zimbabwe".split(",");
 
-  // Country -> Region -> Province -> [Cities]
+  /* Countries that have no province/state subdivision in the UI. */
+  const NO_PROVINCE_COUNTRIES = new Set([
+    "singapore","monaco","vatican city","san marino","liechtenstein","andorra",
+    "malta","luxembourg","bahrain","nauru","tuvalu","marshall islands","palau",
+    "kiribati","maldives","seychelles","mauritius","comoros","sao tome and principe",
+    "antigua and barbuda","barbados","grenada","dominica","saint kitts and nevis",
+    "saint lucia","saint vincent and the grenadines","trinidad and tobago","brunei",
+    "timor-leste","djibouti"
+  ]);
+
+  // Country -> Region -> Province -> [Cities]  (Philippines built-in)
   const LOCATIONS = {
     "Philippines": {
       "Metro Manila": {
@@ -592,6 +666,7 @@ document.addEventListener("DOMContentLoaded", () => {
   /* ---------- ELEMENTS ---------- */
   const addBtn = document.getElementById("btnAddCountry");
   const tableBody = document.getElementById("countriesBody");
+  const searchForm = document.getElementById("searchForm");
   const searchInput = document.getElementById("searchInput");
 
   const form = document.getElementById("countryForm");
@@ -610,6 +685,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const toast = document.getElementById("toast");
   const toastMessage = document.getElementById("toastMessage");
+
+  const regionStar = document.getElementById("regionStar");
+  const provinceStar = document.getElementById("provinceStar");
 
   let deleteId = null;
   let toastTimer = null;
@@ -635,16 +713,12 @@ document.addEventListener("DOMContentLoaded", () => {
     return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  /* ---------- WORLD DATA (every country) ----------
-     Philippines uses the built-in LOCATIONS list (Region -> Province -> City).
-     Every other country is loaded on demand from a free public API,
-     with locations-full.json as offline fallback. */
+  /* ---------- WORLD DATA ---------- */
   const API = "https://countriesnow.space/api/v0.1";
-  const remote = { states: {}, cities: {} };   // caches
-  const pending = {};                          // requests in flight
-  const failed = {};                           // requests that failed
+  const remote = { states: {}, cities: {} };
+  const pending = {};
+  const failed = {};
 
-  /* ---- offline fallback (locations-full.json) ---- */
   let OFFLINE = null;
   let offlinePromise = null;
   function loadOffline() {
@@ -661,6 +735,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const val = (l) => combos[l].input.value.trim();
   const hasBuiltIn = (c) => Object.prototype.hasOwnProperty.call(LOCATIONS, c);
   const sortAZ = (arr) => arr.filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const hasNoProvinces = (c) => NO_PROVINCE_COUNTRIES.has((c || "").toLowerCase());
 
   async function postJSON(path, payload) {
     const res = await fetch(API + path, {
@@ -669,9 +744,10 @@ document.addEventListener("DOMContentLoaded", () => {
       body: JSON.stringify(payload)
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
-    const j = await res.json();
-    if (j.error) throw new Error(j.msg || "API error");
-    return j.data;
+    const text = await res.text();
+let data;
+try { data = JSON.parse(text); }
+catch { console.error(text); showToast("Server returned an invalid response.", "error"); return; }
   }
 
   function refreshOpenLists() {
@@ -681,19 +757,25 @@ document.addEventListener("DOMContentLoaded", () => {
   function loadStates(country) {
     const key = "s|" + country;
     if (!country || !COUNTRIES.includes(country) || hasBuiltIn(country) ||
+        hasNoProvinces(country) ||
         remote.states[country] || pending[key] || failed[key]) return;
     pending[key] = true;
 
     postJSON("/countries/states", { country })
-      .then(d => { remote.states[country] = sortAZ((d.states || []).map(x => x.name)); })
-      .catch(async () => {
+      .then(d => {
+        const states = sortAZ((d.states || []).map(x => x.name));
+        if (states.length) remote.states[country] = states;
+        else failed[key] = true;
+      })
+      .catch(async (err) => {
         const off = await loadOffline();
         const entry = off[country];
         if (entry) {
           remote.states[country] = sortAZ(Object.keys(entry));
-        } else {
-          failed[key] = true;
+        } else if (err.message && /^HTTP 4/.test(err.message)) {
+          failed[key] = true; // permanent 4xx — no point retrying
         }
+        // network / 5xx: leave uncached so a later focus retries
       })
       .finally(() => { delete pending[key]; refreshOpenLists(); });
   }
@@ -715,23 +797,30 @@ document.addEventListener("DOMContentLoaded", () => {
         if (alt === state) throw new Error("no cities");
         return attempt(alt);
       })
-      .then(d => { remote.cities[country + "|" + state] = sortAZ(Array.isArray(d) ? d : []); })
-      .catch(async () => {
+      .then(d => {
+        const cities = sortAZ(Array.isArray(d) ? d : []);
+        if (cities.length) {
+          remote.cities[country + "|" + state] = cities;
+        } else {
+          throw new Error("empty");
+        }
+      })
+      .catch(async (err) => {
         const off = await loadOffline();
         const entry = off[country] && off[country][state];
-        const list = entry && entry[state] ? entry[state] : null;
-        if (list) {
-          remote.cities[country + "|" + state] = sortAZ(list);
-        } else {
+        if (Array.isArray(entry)) {
+          remote.cities[country + "|" + state] = sortAZ(entry);
+        } else if (err.message && /^HTTP 4/.test(err.message)) {
           failed[key] = true;
         }
+        // else: leave uncached to retry later
       })
       .finally(() => { delete pending[key]; refreshOpenLists(); });
   }
 
   function isLoading(level) {
     const c = val("country"), p = val("province");
-    if (hasBuiltIn(c)) return false;
+    if (hasBuiltIn(c) || hasNoProvinces(c)) return false;
     if (level === "province") return !!pending["s|" + c];
     if (level === "city") return !!pending["c|" + c + "|" + p];
     return false;
@@ -746,6 +835,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (level === "region")   return Object.keys(d);
       if (level === "province") return d[r] ? Object.keys(d[r]) : [];
       if (level === "city")     return (d[r] && d[r][p]) ? d[r][p].filter(Boolean) : [];
+      return [];
+    }
+
+    if (hasNoProvinces(c)) {
+      // No subdivisions — user types city directly.
+      if (level === "province") return [];
+      if (level === "city")     return remote.cities[c + "|" + c] || [];
       return [];
     }
 
@@ -796,6 +892,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (isLoading(level)) msg = "Loading…";
       else if (level === "country") msg = "No matching country";
       else if (level === "region" && !hasBuiltIn(val("country"))) msg = "Optional for this country — leave blank or type it";
+      else if (level === "province" && hasNoProvinces(val("country"))) msg = "Not used for this country — optional";
       else if (!optionsFor(level).length) msg = "No list available — type it manually";
       else msg = "No match — you can type it manually";
       c.list.innerHTML = '<li class="combo-empty">' + msg + "</li>";
@@ -808,7 +905,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function clearChildren(level) {
     LEVELS.slice(LEVELS.indexOf(level) + 1).forEach((l) => {
-      combos[l].input.value = "";
+      if (combos[l].input.value !== "") {
+        combos[l].input.value = "";
+      }
       closeList(l);
     });
   }
@@ -828,7 +927,8 @@ document.addEventListener("DOMContentLoaded", () => {
     c.input.addEventListener("focus", () => renderList(level));
 
     c.input.addEventListener("input", () => {
-      clearChildren(level);
+      // Only clear children when the parent value actually changes meaningfully
+      if (level !== "city") clearChildren(level);
       renderList(level);
       afterChange(level);
     });
@@ -877,18 +977,20 @@ document.addEventListener("DOMContentLoaded", () => {
     LEVELS.forEach(closeList);
     loadStates(val("country"));
     loadCities(val("country"), val("province"));
-    updateRegionStar();
+    updateRequiredStars();
   }
 
   /* ---------- COMPLETE ADDRESS GENERATOR ---------- */
   const streetInput = document.getElementById("street_part");
   const regenBtn = document.getElementById("btnRegen");
-  const regionStar = document.getElementById("regionStar");
   let addrManual = false;
 
-  function updateRegionStar() {
+  function updateRequiredStars() {
     const c = val("country");
+    // Region required only for built-in (PH) list, optional elsewhere
     regionStar.style.display = (!c || hasBuiltIn(c)) ? "" : "none";
+    // Province required unless the country has no provinces
+    provinceStar.style.display = (!c || hasNoProvinces(c)) ? "none" : "";
   }
 
   function buildAddress() {
@@ -910,7 +1012,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function afterChange(level) {
     if (level === "country") loadStates(val("country"));
     if (level === "province") loadCities(val("country"), val("province"));
-    updateRegionStar();
+    updateRequiredStars();
     autoAddress();
   }
 
@@ -1016,7 +1118,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const c = combos[lvl];
       const v = c.input.value.trim();
       if (!v) {
-        if (lvl === "city" || (lvl === "region" && !hasBuiltIn(val("country")))) continue;
+        const noProv = lvl === "province" && hasNoProvinces(val("country"));
+        if (lvl === "city"
+            || (lvl === "region" && !hasBuiltIn(val("country")))
+            || noProv) continue;
         showToast(c.label + " is required.", "error");
         c.input.focus();
         return;
@@ -1045,8 +1150,9 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       showToast("Saved successfully!");
       setTimeout(() => location.reload(), 700);
-    } catch (err) {
-      showToast("Network error.", "error");
+        } catch (err) {
+      console.error("Fetch Error Details:", err); // <--- ADD THIS
+      showToast("Network error: " + err.message, "error");
     } finally {
       submitBtn.disabled = false;
     }
@@ -1082,11 +1188,13 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("deleteModalClose").onclick = closeDeleteModal;
   document.getElementById("deleteCancel").onclick = closeDeleteModal;
 
+  /* ---------- SERVER-SIDE SEARCH (debounced GET) ---------- */
+  let searchTimer = null;
   searchInput.addEventListener("input", () => {
-    const term = searchInput.value.trim().toLowerCase();
-    tableBody.querySelectorAll("tr[data-search]").forEach((row) => {
-      row.style.display = row.dataset.search.includes(term) ? "" : "none";
-    });
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchForm.submit();
+    }, 450);
   });
 });
 </script>
