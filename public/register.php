@@ -9,6 +9,9 @@ function e($value): string {
     return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
 }
 
+/* Allowed account types (stored exactly as written) */
+const ACCOUNT_TYPES = ['Student', 'Faculty', 'Non-teaching'];
+
 /* ==================================================================
  * STATE VARIABLES
  * ================================================================== */
@@ -22,17 +25,17 @@ $reg_suffix      = '';
 $reg_email       = '';
 $reg_sex         = '';
 $reg_dob         = '';
-$reg_id_number   = ''; 
+$reg_id_number   = '';
 
-$reg_account_type = 'Student'; 
+$reg_account_type = 'Student';
 $reg_department   = '';
 $reg_program      = '';
 $reg_year_level   = '';
-$reg_faculty_rank = ''; 
+$reg_faculty_rank = '';
 $reg_institution  = 'Pangasinan State University';
 $reg_term         = '';
 
-$reg_step = 1; 
+$reg_step = 1;
 
 /* ==================================================================
  * POST HANDLING
@@ -45,7 +48,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $reg_suffix      = trim($_POST['suffix'] ?? '');
     $reg_sex         = trim($_POST['sex'] ?? '');
     $reg_dob         = trim($_POST['date_of_birth'] ?? '');
-    $reg_id_number   = trim($_POST['id_number'] ?? ''); 
+    $reg_id_number   = trim($_POST['id_number'] ?? '');
 
     // Step 2
     $reg_email       = trim($_POST['email'] ?? '');
@@ -55,22 +58,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $reg_account_type = is_string($accountTypeInput) ? trim($accountTypeInput) : '';
     $reg_department  = trim($_POST['department'] ?? '');
 
-    if (!in_array($reg_account_type, ['Student', 'Faculty'], true)) {
+    if (!in_array($reg_account_type, ACCOUNT_TYPES, true)) {
         $reg_errors[] = 'Please select a valid account type.';
         $reg_account_type = 'Student';
         $reg_step = 3;
     }
-    
+
     if ($reg_account_type === 'Student') {
-        $reg_program = trim($_POST['program'] ?? '');
-        $reg_year_level = trim($_POST['year_level'] ?? '');
+        $reg_program      = trim($_POST['program'] ?? '');
+        $reg_year_level   = trim($_POST['year_level'] ?? '');
         $reg_faculty_rank = null;
-    } else {
+    } elseif ($reg_account_type === 'Faculty') {
         $reg_faculty_rank = trim($_POST['faculty_rank'] ?? '');
-        $reg_program = null; 
-        $reg_year_level = null;
+        $reg_program      = null;
+        $reg_year_level   = null;
+    } else { // Non-teaching: no program, year level or rank
+        $reg_program      = null;
+        $reg_year_level   = null;
+        $reg_faculty_rank = null;
     }
-    
+
     $reg_institution = trim($_POST['institution'] ?? '');
     $reg_term        = trim($_POST['term'] ?? '');
 
@@ -119,13 +126,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $reg_errors[] = 'Please select a valid department.';
         if ($reg_step <= 3) $reg_step = 3;
     }
-    
+
     if ($reg_account_type === 'Student') {
         if ($reg_program === '' || $reg_year_level === '') {
             $reg_errors[] = 'Please complete all student academic details.';
             if ($reg_step <= 3) $reg_step = 3;
         }
-    } else {
+    } elseif ($reg_account_type === 'Faculty') {
         if ($reg_faculty_rank === '') {
             $reg_errors[] = 'Please select your faculty rank.';
             if ($reg_step <= 3) $reg_step = 3;
@@ -193,7 +200,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
             } catch (PDOException $ex) {
-                $reg_errors[] = 'Database error: ' . $ex->getMessage();
+                error_log('register: ' . $ex->getMessage());
+                $reg_errors[] = 'Database error while registering. Please try again or contact the office.';
             }
         }
     }
@@ -207,29 +215,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <title>Create Account — PSU Internationalization</title>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        /* ===== CSS DESIGN TOKENS ===== */
+        /* ===== CSS DESIGN TOKENS (colors sampled from the PSU logo, same as website.css) ===== */
         :root {
-            --psu-navy: #0b1a30;
-            --psu-blue: #1c3d6e;
-            --psu-gold: #e4b134;
-            --psu-gold-light: #f4c856;
-            
-            --bg-main: #eef2f7; /* Deepened background */
+            --psu-navy: #00094f;
+            --psu-navy-light: #000f7a;
+            --psu-blue: #000fda;
+            --psu-gold: #fff74e;
+            --psu-gold-light: #fffb9a;
+            --psu-gold-deep: #c9b800;
+
+            --bg-main: #f4f7fb;
             --white: #ffffff;
             --text-main: #0f172a;
             --text-muted: #475569;
-            --text-light: #94a3b8;
-            
+            --text-light: #64748b;
+
             --border-light: #e2e8f0;
-            
+
             --radius-sm: 8px;
             --radius: 12px;
             --radius-lg: 20px;
             --radius-full: 9999px;
-            
+
             --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
-            --shadow-card: 0 20px 40px -10px rgba(11, 26, 48, 0.1), 0 0 0 1px rgba(11, 26, 48, 0.02);
-            
+            --shadow-card: 0 20px 40px -10px rgba(0, 9, 79, 0.14), 0 0 0 1px rgba(0, 9, 79, 0.04);
+
             --font-heading: 'Plus Jakarta Sans', sans-serif;
             --font-body: 'Inter', sans-serif;
             --transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
@@ -261,7 +271,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             z-index: -1;
         }
 
-        /* Decorative Bottom Waves */
+        /* Decorative Bottom Waves (navy + logo yellow) */
         body::after {
             content: '';
             position: absolute;
@@ -269,7 +279,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             left: 0;
             width: 100%;
             height: 25vh;
-            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 320"><path fill="%230b1a30" fill-opacity="1" d="M0,224L48,213.3C96,203,192,181,288,181.3C384,181,480,203,576,224C672,245,768,267,864,250.7C960,235,1056,181,1152,165.3C1248,149,1344,171,1392,181.3L1440,192L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path><path fill="%23e4b134" fill-opacity="1" d="M0,288L48,272C96,256,192,224,288,213.3C384,203,480,213,576,229.3C672,245,768,267,864,261.3C960,256,1056,224,1152,208C1248,192,1344,192,1392,192L1440,192L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path></svg>');
+            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 320"><path fill="%2300094f" fill-opacity="1" d="M0,224L48,213.3C96,203,192,181,288,181.3C384,181,480,203,576,224C672,245,768,267,864,250.7C960,235,1056,181,1152,165.3C1248,149,1344,171,1392,181.3L1440,192L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path><path fill="%23fff74e" fill-opacity="1" d="M0,288L48,272C96,256,192,224,288,213.3C384,203,480,213,576,229.3C672,245,768,267,864,261.3C960,256,1056,224,1152,208C1248,192,1344,192,1392,192L1440,192L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path></svg>');
             background-size: cover;
             background-repeat: no-repeat;
             background-position: bottom center;
@@ -311,7 +321,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .brand .badge {
-            background: var(--psu-navy);
+            background: linear-gradient(135deg, var(--psu-navy), var(--psu-blue));
             color: var(--white);
             font-size: 1rem;
             font-weight: 800;
@@ -320,10 +330,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             letter-spacing: 0.5px;
         }
 
-        .brand .divider-line { 
-            width: 2px; 
-            height: 24px; 
-            background: var(--psu-gold); 
+        .brand .divider-line {
+            width: 2px;
+            height: 24px;
+            background: var(--psu-gold);
+            box-shadow: 0 0 0 1px rgba(201, 184, 0, 0.35);
             border-radius: 2px;
         }
 
@@ -336,7 +347,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             align-items: center;
             gap: 12px;
             background: var(--white);
-            border: 1px solid rgba(228, 177, 52, 0.4);
+            border: 1px solid rgba(201, 184, 0, 0.55);
             padding: 8px 24px;
             border-radius: var(--radius-full);
             font-size: 0.9rem;
@@ -349,7 +360,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .eyebrow i {
             width: 20px;
             height: 20px;
-            background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%23e4b134" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg>') no-repeat center;
+            background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%23000fda" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg>') no-repeat center;
             display: inline-block;
         }
 
@@ -364,7 +375,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .hero h2 em {
-            color: var(--psu-gold);
+            color: var(--psu-blue);
             font-style: normal;
         }
 
@@ -381,7 +392,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             display: flex;
             gap: 40px;
             padding-top: 40px;
-            border-top: 1px solid rgba(11, 26, 48, 0.1);
+            border-top: 1px solid rgba(0, 9, 79, 0.1);
         }
 
         .features li {
@@ -401,7 +412,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             top: 20%;
             height: 60%;
             width: 1px;
-            background: rgba(11, 26, 48, 0.1);
+            background: rgba(0, 9, 79, 0.1);
         }
 
         .features .ico {
@@ -410,7 +421,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             display: flex;
             align-items: center;
             justify-content: center;
-            color: var(--psu-navy);
+            color: var(--psu-blue);
         }
 
         .features strong {
@@ -453,6 +464,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             padding: 48px 56px;
             box-shadow: var(--shadow-card);
             border: 1px solid rgba(255, 255, 255, 0.5);
+            border-top: 4px solid var(--psu-gold);
             position: relative;
             margin-top: 40px;
             margin-bottom: 40px;
@@ -466,7 +478,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .user-plus-icon {
             width: 56px;
             height: 56px;
-            background: var(--bg-main);
+            background: #eef2ff;
             border-radius: 50%;
             display: inline-flex;
             align-items: center;
@@ -474,9 +486,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             margin-bottom: 16px;
             position: relative;
         }
-        
+
         .user-plus-icon svg {
-            color: var(--psu-navy);
+            color: var(--psu-blue);
         }
 
         .user-plus-icon::after {
@@ -485,7 +497,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             right: -2px;
             bottom: -2px;
             background: var(--psu-gold);
-            color: var(--white);
+            color: var(--psu-navy);
             width: 20px;
             height: 20px;
             border-radius: 50%;
@@ -552,20 +564,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .stepper .st.active .dot {
-            background: var(--psu-navy);
-            border-color: var(--psu-navy);
+            background: linear-gradient(135deg, var(--psu-navy), var(--psu-blue));
+            border-color: var(--psu-blue);
             color: var(--white);
-            box-shadow: 0 4px 10px rgba(11, 26, 48, 0.2);
+            box-shadow: 0 4px 10px rgba(0, 15, 218, 0.3);
         }
 
-        .stepper .st.active .lbl { color: var(--psu-navy); }
+        .stepper .st.active .lbl { color: var(--psu-blue); }
 
         .stepper .st.done .dot {
             background: var(--psu-gold);
-            border-color: var(--psu-gold);
+            border-color: var(--psu-gold-deep);
             color: var(--psu-navy);
         }
-        
+
         .stepper .st.done .lbl { color: var(--psu-navy); }
 
         .stepper .line {
@@ -584,7 +596,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             top: 0;
             height: 100%;
             width: 0;
-            background: var(--psu-gold);
+            background: var(--psu-gold-deep);
             border-radius: 2px;
             transition: var(--transition);
         }
@@ -617,7 +629,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         /* Forms */
         .form-step { display: none; animation: fadeIn 0.4s ease; }
         .form-step.active { display: block; }
-        
+
         @keyframes fadeIn {
             from { opacity: 0; transform: translateY(10px); }
             to { opacity: 1; transform: translateY(0); }
@@ -633,12 +645,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .step-title .ic {
             width: 44px;
             height: 44px;
-            background: var(--bg-main);
+            background: #eef2ff;
             border-radius: var(--radius);
             display: flex;
             align-items: center;
             justify-content: center;
-            color: var(--psu-navy);
+            color: var(--psu-blue);
         }
 
         .step-title h3 {
@@ -667,6 +679,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             margin-bottom: 16px;
         }
 
+        .form-row .form-group { margin-bottom: 0; }
+
         .form-label {
             font-size: 0.85rem;
             font-weight: 600;
@@ -693,7 +707,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             color: var(--text-light);
             pointer-events: none;
             z-index: 1;
+            transition: color 0.2s;
         }
+
+        .input-wrap:focus-within .lead-ic { color: var(--psu-blue); }
 
         .form-input {
             width: 100%;
@@ -708,11 +725,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             outline: none;
         }
 
-        .form-input::placeholder { color: var(--text-light); }
+        .form-input::placeholder { color: var(--text-light); opacity: .75; }
 
         .form-input:focus {
-            border-color: var(--psu-navy);
-            box-shadow: 0 0 0 3px rgba(11, 26, 48, 0.08);
+            border-color: var(--psu-blue);
+            box-shadow: 0 0 0 3px rgba(0, 15, 218, 0.12);
         }
 
         .input-wrap .form-input { padding-left: 44px; }
@@ -720,7 +737,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         select.form-input {
             appearance: none;
-            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="%230b1a30" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>');
+            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="%2300094f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>');
             background-repeat: no-repeat;
             background-position: right 16px center;
             padding-right: 40px;
@@ -735,6 +752,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         .radio-pill {
             flex: 1;
+            min-width: 110px;
             cursor: pointer;
             position: relative;
         }
@@ -757,13 +775,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             font-weight: 500;
             color: var(--text-muted);
             transition: var(--transition);
+            white-space: nowrap;
         }
 
+        .radio-pill:hover span { border-color: var(--psu-blue); }
+
         .radio-pill input:checked + span {
-            background: rgba(28, 61, 110, 0.04);
-            border-color: var(--psu-navy);
-            color: var(--psu-navy);
-            font-weight: 600;
+            background: #eef2ff;
+            border-color: var(--psu-blue);
+            color: var(--psu-blue);
+            font-weight: 700;
+            box-shadow: inset 0 -3px 0 var(--psu-gold);
+        }
+
+        .radio-pill input:focus-visible + span {
+            box-shadow: 0 0 0 3px rgba(0, 15, 218, 0.2);
+        }
+
+        .type-hint {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 2px;
         }
 
         .toggle-pw {
@@ -779,7 +811,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             padding: 0;
         }
 
-        .toggle-pw:hover { color: var(--psu-navy); }
+        .toggle-pw:hover { color: var(--psu-blue); }
 
         /* Password Strength */
         .strength {
@@ -815,7 +847,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             width: 18px;
             height: 18px;
             margin-top: 2px;
-            accent-color: var(--psu-navy);
+            accent-color: var(--psu-blue);
             cursor: pointer;
         }
 
@@ -826,7 +858,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .checkbox-group a {
-            color: var(--psu-navy);
+            color: var(--psu-blue);
             font-weight: 600;
             text-decoration: underline;
         }
@@ -856,14 +888,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .btn-primary {
-            background: var(--psu-navy);
+            background: linear-gradient(135deg, var(--psu-navy), var(--psu-blue));
             color: var(--white);
             flex: 1;
+            box-shadow: 0 6px 18px -6px rgba(0, 15, 218, 0.45);
         }
 
         .btn-primary:hover {
-            background: var(--psu-blue);
+            background: linear-gradient(135deg, var(--psu-navy-light), var(--psu-blue));
             transform: translateY(-1px);
+            box-shadow: 0 10px 24px -6px rgba(0, 15, 218, 0.55);
         }
 
         .btn-secondary {
@@ -873,8 +907,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .btn-secondary:hover {
-            background: var(--bg-main);
-            color: var(--psu-navy);
+            background: #eef2ff;
+            border-color: var(--psu-blue);
+            color: var(--psu-blue);
         }
 
         .login-link {
@@ -885,7 +920,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .login-link a {
-            color: var(--psu-gold);
+            color: var(--psu-blue);
             font-weight: 700;
             text-decoration: none;
             margin-left: 4px;
@@ -917,6 +952,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             .register-card { padding: 24px; }
             .stepper .lbl { display: none; }
             .hero h2 { font-size: 2.5rem; }
+            .radio-pill { min-width: 100%; }
         }
     </style>
 </head>
@@ -927,14 +963,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <aside class="hero">
         <div class="hero-top">
             <a href="website.php" class="brand">
-                <span class="badge">PSU</span> 
+                <span class="badge">PSU</span>
                 <div class="divider-line"></div>
                 PSU Internationalization
             </a>
         </div>
 
         <div class="hero-body">
-            <div class="eyebrow"><i></i> Student & Faculty Mobility Portal</div>
+            <div class="eyebrow"><i></i> Student, Faculty &amp; Staff Mobility Portal</div>
             <h2>Your journey to the <em>world</em> starts here.</h2>
             <p class="lead">Create your account to explore international exchange, study abroad, and global learning programs offered by Pangasinan State University.</p>
 
@@ -1019,22 +1055,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     <div class="form-row">
                         <div class="form-group">
-                            <label class="form-label">Email Address *</label>
-                            <div class="input-wrap">
-                                <svg class="lead-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 7l-10 6L2 7"/></svg>
-                                <input class="form-input" type="email" name="email" placeholder="Enter your email address" required value="<?= e($reg_email) ?>">
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Student ID <span class="opt">(Optional)</span></label>
+                            <label class="form-label">ID Number *</label>
                             <div class="input-wrap">
                                 <svg class="lead-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M15 9h3M15 13h3M6 17c.5-2 2-3 3-3s2.5 1 3 3"/></svg>
-                                <input class="form-input" type="text" name="id_number" placeholder="Enter your student ID" value="<?= e($reg_id_number) ?>">
+                                <input class="form-input" type="text" name="id_number" placeholder="Student / employee ID" required value="<?= e($reg_id_number) ?>">
                             </div>
                         </div>
-                    </div>
-
-                    <div class="form-row">
                         <div class="form-group">
                             <label class="form-label">Sex *</label>
                             <div class="input-wrap">
@@ -1047,12 +1073,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 </select>
                             </div>
                         </div>
-                        <div class="form-group">
-                            <label class="form-label">Date of Birth *</label>
-                            <div class="input-wrap">
-                                <svg class="lead-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
-                                <input class="form-input" type="date" name="date_of_birth" required value="<?= e($reg_dob) ?>" max="<?= date('Y-m-d') ?>">
-                            </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">Date of Birth *</label>
+                        <div class="input-wrap">
+                            <svg class="lead-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                            <input class="form-input" type="date" name="date_of_birth" required value="<?= e($reg_dob) ?>" max="<?= date('Y-m-d') ?>">
                         </div>
                     </div>
 
@@ -1077,14 +1104,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     </div>
                 </div>
 
-                <!-- STEP 3: ACADEMIC DETAILS -->
+                <!-- STEP 3: ACADEMIC / EMPLOYMENT DETAILS -->
                 <div class="form-step <?= ($reg_step === 3) ? 'active' : '' ?>" id="step-3">
                     <div class="form-group">
                         <label class="form-label">I am a... *</label>
                         <div class="radio-group">
                             <label class="radio-pill"><input type="radio" name="account_type" value="Student" <?= $reg_account_type === 'Student' ? 'checked' : '' ?> onclick="toggleAccountType('Student')" required><span>Student</span></label>
                             <label class="radio-pill"><input type="radio" name="account_type" value="Faculty" <?= $reg_account_type === 'Faculty' ? 'checked' : '' ?> onclick="toggleAccountType('Faculty')"><span>Faculty</span></label>
+                            <label class="radio-pill"><input type="radio" name="account_type" value="Non-teaching" <?= $reg_account_type === 'Non-teaching' ? 'checked' : '' ?> onclick="toggleAccountType('Non-teaching')"><span>Non-teaching</span></label>
                         </div>
+                        <div class="type-hint" id="typeHint"></div>
                     </div>
 
                     <div class="form-group">
@@ -1099,7 +1128,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label">Department *</label>
+                        <label class="form-label" id="deptLabel">Department *</label>
                         <select class="form-input no-ic" name="department" required>
                             <option value="">Select</option>
                             <?php foreach ($departmentOptions as $department => $label): ?>
@@ -1113,7 +1142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         <div class="form-row">
                             <div class="form-group">
                                 <label class="form-label">Program *</label>
-                                <select class="form-input no-ic" name="program" id="student_program">
+                                <select class="form-input no-ic" name="program" id="student_program" <?= $reg_account_type === 'Student' ? 'required' : '' ?>>
                                     <option value="">Select</option>
                                     <option value="BS Information Technology" <?= $reg_program === 'BS Information Technology' ? 'selected' : '' ?>>BS IT</option>
                                     <option value="BS Computer Science" <?= $reg_program === 'BS Computer Science' ? 'selected' : '' ?>>BS CS</option>
@@ -1124,7 +1153,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             </div>
                             <div class="form-group">
                                 <label class="form-label">Year Level *</label>
-                                <select class="form-input no-ic" name="year_level" id="student_year">
+                                <select class="form-input no-ic" name="year_level" id="student_year" <?= $reg_account_type === 'Student' ? 'required' : '' ?>>
                                     <option value="">Select</option>
                                     <option value="1st Year" <?= $reg_year_level === '1st Year' ? 'selected' : '' ?>>1st Year</option>
                                     <option value="2nd Year" <?= $reg_year_level === '2nd Year' ? 'selected' : '' ?>>2nd Year</option>
@@ -1138,25 +1167,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     <!-- FACULTY FIELDS -->
                     <div id="faculty-fields" style="display: <?= $reg_account_type === 'Faculty' ? 'block' : 'none' ?>;">
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label class="form-label">Faculty Rank *</label>
-                                <select class="form-input no-ic" name="faculty_rank" id="faculty_rank">
-                                    <option value="">Select</option>
-                                    <option value="Instructor" <?= $reg_faculty_rank === 'Instructor' ? 'selected' : '' ?>>Instructor</option>
-                                    <option value="Assistant Professor" <?= $reg_faculty_rank === 'Assistant Professor' ? 'selected' : '' ?>>Assistant Professor</option>
-                                    <option value="Associate Professor" <?= $reg_faculty_rank === 'Associate Professor' ? 'selected' : '' ?>>Associate Professor</option>
-                                    <option value="Professor" <?= $reg_faculty_rank === 'Professor' ? 'selected' : '' ?>>Professor</option>
-                                </select>
-                            </div>
+                        <div class="form-group">
+                            <label class="form-label">Faculty Rank *</label>
+                            <select class="form-input no-ic" name="faculty_rank" id="faculty_rank" <?= $reg_account_type === 'Faculty' ? 'required' : '' ?>>
+                                <option value="">Select</option>
+                                <option value="Instructor" <?= $reg_faculty_rank === 'Instructor' ? 'selected' : '' ?>>Instructor</option>
+                                <option value="Assistant Professor" <?= $reg_faculty_rank === 'Assistant Professor' ? 'selected' : '' ?>>Assistant Professor</option>
+                                <option value="Associate Professor" <?= $reg_faculty_rank === 'Associate Professor' ? 'selected' : '' ?>>Associate Professor</option>
+                                <option value="Professor" <?= $reg_faculty_rank === 'Professor' ? 'selected' : '' ?>>Professor</option>
+                            </select>
                         </div>
                     </div>
 
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label class="form-label">Term <span class="opt">(Optional)</span></label>
-                            <input class="form-input no-ic" type="text" name="term" placeholder="1st Sem 2024" value="<?= e($reg_term) ?>">
-                        </div>
+                    <!-- NON-TEACHING: no extra fields (department / office above is enough) -->
+
+                    <div class="form-group">
+                        <label class="form-label">Term <span class="opt">(Optional)</span></label>
+                        <input class="form-input no-ic" type="text" name="term" placeholder="1st Sem 2024" value="<?= e($reg_term) ?>">
                     </div>
 
                     <div class="form-actions">
@@ -1269,32 +1296,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         document.getElementById('strengthText').textContent = v ? labels[Math.max(score - 1, 0)] : '';
     });
 
-    document.addEventListener('DOMContentLoaded', () => updateStepper(<?= (int)$reg_step ?>));
-    
+    const TYPE_HINTS = {
+        'Student': 'Enrolled students applying for exchange, internship, research or training programs.',
+        'Faculty': 'Teaching personnel (instructors and professors).',
+        'Non-teaching': 'Administrative and support staff. No program or rank is needed.'
+    };
+
     function toggleAccountType(type) {
         const studentFields = document.getElementById('student-fields');
         const facultyFields = document.getElementById('faculty-fields');
-        
+
         const progSelect = document.getElementById('student_program');
         const yearSelect = document.getElementById('student_year');
         const rankSelect = document.getElementById('faculty_rank');
 
-        if (type === 'Student') {
-            studentFields.style.display = 'block';
-            facultyFields.style.display = 'none';
-            
-            progSelect.required = true;
-            yearSelect.required = true;
-            rankSelect.required = false;
-        } else {
-            studentFields.style.display = 'none';
-            facultyFields.style.display = 'block';
-            
-            progSelect.required = false;
-            yearSelect.required = false;
-            rankSelect.required = true;
-        }
+        const isStudent = type === 'Student';
+        const isFaculty = type === 'Faculty';
+
+        studentFields.style.display = isStudent ? 'block' : 'none';
+        facultyFields.style.display = isFaculty ? 'block' : 'none';
+
+        progSelect.required = isStudent;
+        yearSelect.required = isStudent;
+        rankSelect.required = isFaculty;
+
+        document.getElementById('deptLabel').textContent =
+            (type === 'Non-teaching' ? 'Department / Office' : 'Department') + ' *';
+        document.getElementById('typeHint').textContent = TYPE_HINTS[type] || '';
     }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        updateStepper(<?= (int)$reg_step ?>);
+        toggleAccountType(<?= json_encode($reg_account_type) ?>);
+    });
 </script>
 
 </body>
